@@ -31,6 +31,12 @@ static const char* studyUtc(char (&out)[21]) {
      snprintf(out,sizeof(out),"%04u-%02u-%02uT%02u:%02u:%02uZ",(unsigned)gps.date.year(),(unsigned)gps.date.month(),(unsigned)gps.date.day(),(unsigned)gps.time.hour(),(unsigned)gps.time.minute(),(unsigned)gps.time.second())==20) return out;
   return nullptr;
 }
+void thesisResearchRadio(uint32_t ms,bool tx,const VesselPacket& packet,int rc,
+                         const char* rxResult,int rssi,double snr,bool positionValid,uint32_t duration){
+  if(!thesisStudySfIsContinuous())return;
+  char utc[21]{};
+  thesisResearchTelemetry(ms,studyUtc(utc),tx,packet,rc,rxResult,rssi,snr,positionValid,duration);
+}
 static void studyMacroCapture(){char utc[21]{};const auto& w=weatherMeasurement;
   char macro[160], z[8]="null";
   if(w.inputsOK && w.historyCount>=10 && w.weatherState!=0 && isfinite(w.pressureDeltaHpa))
@@ -38,6 +44,14 @@ static void studyMacroCapture(){char utc[21]{};const auto& w=weatherMeasurement;
   const int n=snprintf(macro,sizeof(macro),"{\"input_valid\":%s,\"history_count\":%u,\"state\":%u,\"zambretti_index\":%s}",w.inputsOK?"true":"false",unsigned(w.historyCount),unsigned(w.weatherState),z);
   if(n>0 && size_t(n)<sizeof(macro))
     (void)thesisStudySfWeather(w.uptimeMs,studyUtc(utc),w.selectedTempC,w.selectedRH,w.stationPressureHpa,w.pressureDeltaHpa,w.weatherState,nullptr,nullptr,false,macro);
+  ResearchLog::Weather research;
+  research.kind="MACRO";research.valid=w.inputsOK;research.history=w.historyCount;
+  research.t=w.selectedTempC;research.rh=w.selectedRH;research.p=w.stationPressureHpa;
+  research.dhtT=w.dhtTempC;research.dhtRH=w.dhtRH;research.bmeT=w.bmeTempC;research.bmeRH=w.bmeRH;
+  research.bmeP=w.bmeRawPressureHpa;research.mslp=w.pressureMSLHpa;research.trend=w.pressureDeltaHpa;
+  research.z=(w.inputsOK && w.historyCount>=10 && w.weatherState!=0 && isfinite(w.pressureDeltaHpa))?int(w.zambretti):-1;
+  research.macroState=w.weatherState;
+  thesisResearchWeather(w.uptimeMs,studyUtc(utc),research);
 }
 #endif
 
@@ -92,16 +106,21 @@ bool thesisF23dSDCommand(const char* line) {
 #if THESIS_SD_LOGGER == 1
 // Existing TEST commands remain handled by processSerialTestCommands().
 bool pollSDExportCommand() {
-  static char command[24];
+  static char command[96];
   static uint8_t used = 0;
+  static bool overflow = false;
   if (!Serial.available() || (used == 0 && Serial.peek() != 'S')) return false;
   // Only runs after the first 'S' has arrived; await the newline across loops.
   while (Serial.available()) {
     int c = Serial.read();
     if (c == '\n' || c == '\r') {
       command[used] = '\0';
+      if(overflow){overflow=false;used=0;Serial.println("[REX] ERROR LINE_TOO_LONG");return true;}
 #if THESIS_STUDY_SF_BUILD_ONLY == 1
-      Serial.println("[STUDY-SF] LEGACY_SD_COMMAND_DISABLED");
+      if(!strncmp(command,"SD R ",5)||!strncmp(command,"SD L ",5)){
+        if(hasActiveLocalSOS()||getActiveSOSCount()>0)Serial.println("[REX] BUSY SOS");
+        else (void)thesisResearchExportRequest(command);
+      }else Serial.println("[STUDY-SF] LEGACY_SD_COMMAND_DISABLED");
 #else
       if (strcmp(command, "SD EXPORT") == 0) {
 #if THESIS_F06_SD_SANDBOX == 1
@@ -122,11 +141,8 @@ bool pollSDExportCommand() {
       used = 0;
       return true;
     }
-    if (used >= sizeof(command) - 1) {
-      used = 0;
-      Serial.println("[SDX] ERROR COMMAND_TOO_LONG");
-      return true;
-    }
+    if (overflow) continue;
+    if (used >= sizeof(command) - 1) {overflow=true;continue;}
     command[used++] = (char)c;
   }
   return true;

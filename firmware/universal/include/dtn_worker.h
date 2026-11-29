@@ -2,6 +2,14 @@
 #if THESIS_STUDY_SF_BUILD_ONLY == 1
 #include "../../shared/communication/packet_protocol.h"
 #include <stdint.h>
+#include "../../shared/storage/research_log.h"
+// Capture-only interfaces; all filesystem operations remain in the SD worker.
+void thesisResearchRadio(uint32_t ms,bool tx,const VesselPacket& packet,int rc,
+                         const char* rxResult,int rssi,double snr,bool positionValid,uint32_t duration);
+void thesisResearchTelemetry(uint32_t ms,const char* utc,bool tx,const VesselPacket& packet,int rc,
+                             const char* rxResult,int rssi,double snr,bool positionValid,uint32_t duration);
+void thesisResearchWeather(uint32_t ms,const char* utc,const ResearchLog::Weather& sample);
+bool thesisResearchExportRequest(const char* line);
 bool thesisStudySfConfigured();
 bool thesisStudySfStart(uint32_t node);
 void thesisStudySfSetContinuous(bool continuous);

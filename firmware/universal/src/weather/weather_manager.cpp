@@ -226,6 +226,12 @@ bool readMicroWeatherSample(MicroWeatherSample &sample) {
   const float h = dhtOK ? dht.getHumidity() : NAN;
   bool bmeOK = bme.performReading();
   const float p = bmeOK ? (bme.pressure / 100.0f) : NAN;
+  // Preserve independently valid diagnostic values even if the combined input is rejected.
+  if(dhtOK && isfinite(t) && t>=-40.0f && t<=85.0f) sample.dhtTempC=t;
+  if(dhtOK && isfinite(h) && h>=0.0f && h<=100.0f) sample.dhtRH=h;
+  if(bmeOK && isfinite(bme.temperature) && bme.temperature>=-40.0f && bme.temperature<=85.0f) sample.bmeTempC=bme.temperature;
+  if(bmeOK && isfinite(bme.humidity) && bme.humidity>=0.0f && bme.humidity<=100.0f) sample.bmeRH=bme.humidity;
+  if(bmeOK && isfinite(p)) sample.bmeRawPressureHpa=p;
   switchI2C(OLED_SDA_PIN, OLED_SCL_PIN);
   Wire.setClock(400000);
   // No source substitution: DHT20 is T/RH, BME680 is pressure.

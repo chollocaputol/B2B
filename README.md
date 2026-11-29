@@ -9,6 +9,7 @@ A thesis prototype for vessel-to-vessel communication and shore-side monitoring 
 - Independent macro and micro weather observation layers.
 - Local OLED navigation, vessel information and battery status.
 - Delay-tolerant recording and authenticated shore synchronization.
+- Continuous local research CSV recording and supervised read-only USB extraction.
 - Operator access to synchronized vessel, weather and emergency observations.
 
 The vessel firmware is shared across enrolled devices. Device identity is stored in NVS; private cloud credentials are provisioned per device. Multi-hop relay experiments are not enabled in these operational profiles.
@@ -21,13 +22,14 @@ The vessel firmware is shared across enrolled devices. Device identity is stored
 | `frontend/` | React/TypeScript operator dashboard |
 | `supabase/` | Database migrations and authenticated ingestion function |
 | `scripts/fleet/onboard.py` | Supervised USB enrollment utility |
+| `scripts/THESIS_SD_Extract.py` | Read-only research CSV extraction (V002/V003) |
 | `docs/` | Architecture and system operating references |
 
 ## Getting started
 
 1. Read [firmware setup](firmware/universal/README.md) and [enrollment and recovery](firmware/universal/FLEET_ONBOARDING_AND_RECOVERY.md).
 2. Select the appropriate firmware profile and build without uploading.
-3. Read [store-and-forward operation](firmware/universal/DTN_STORE_AND_FORWARD.md).
+3. Read [store-and-forward operation](firmware/universal/DTN_STORE_AND_FORWARD.md) and the [research recording instructions](firmware/universal/README.md#research-recording-and-usb-extraction).
 4. Configure the [operator dashboard](frontend/README.md) with the project's public URL and publishable key.
 5. Review the [architecture and interfaces](docs/README.md).
 

@@ -1,3 +1,6 @@
+#if THESIS_STUDY_SF_BUILD_ONLY == 1
+#include "dtn_worker.h"
+#endif
 // F23D SD begin
 #include "../../../shared/relay/f23d_sd_capture.h"
 #if THESIS_F23D_SD_EVIDENCE
@@ -1009,6 +1012,9 @@ void transmitPacket() {
     (unsigned long)traceEndMs, (unsigned long)traceDurationMs, state);
   SD_EVENT(false, "telemetry_tx", p.originNodeId, p.sequenceNumber,
            state, 0, 0, p.latitude_e7, p.longitude_e7, p.flags);
+#if THESIS_STUDY_SF_BUILD_ONLY == 1
+  thesisResearchRadio(traceEndMs,true,p,state,nullptr,0,NAN,(p.flags & FLAG_GPS_FIX)!=0,traceDurationMs);
+#endif
   if (state == RADIOLIB_ERR_NONE) {
     lastTXSuccess = true;
     txCount++;
@@ -1547,6 +1553,9 @@ static void processReceivedPacket(const uint8_t *buffer, size_t length,
     SD_EVENT(false, "telemetry_rx", p.originNodeId, p.sequenceNumber,
              (int32_t)result, rssi, (int16_t)(snr * 10.0f),
              p.latitude_e7, p.longitude_e7, p.flags, p.hopCount);
+#if THESIS_STUDY_SF_BUILD_ONLY == 1
+    thesisResearchRadio(traceReceiveMs,false,p,0,MultiPeerTelemetry::name(result),rssi,snr,validPosition,0);
+#endif
     const MultiPeerTelemetry::Peer* peer = peerTelemetry.find(p.originNodeId);
     if (result == MultiPeerTelemetry::Result::Restart) {
       Serial.printf("[PEER-SESSION] RESTART id=%lu session=%lu uptime=%lu seq=%lu; PDR baseline reset\n",

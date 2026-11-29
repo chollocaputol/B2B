@@ -356,7 +356,9 @@ void loop() {
     if(displayBatteryPmuReady && lastDisplayBatteryPoll!=0U && uint32_t(studyLastGps-lastDisplayBatteryPoll)<=15000UL && cachedDisplayBatteryPercent>=0 && cachedDisplayBatteryPercent<=100)
       battery=cachedDisplayBatteryPercent;
 #endif
-    (void)thesisStudySfGps(studyLastGps,studyUtc(utc),gpsHasFix && gps.location.isValid() && gps.location.age()<=10000UL,latitude,longitude,battery);}
+    (void)thesisStudySfGps(studyLastGps,studyUtc(utc),gpsHasFix && gps.location.isValid() && gps.location.age()<=10000UL,latitude,longitude,battery);
+    ResearchLog::Weather research;research.kind="BATTERY";research.battery=battery;
+    thesisResearchWeather(studyLastGps,studyUtc(utc),research);}
 #endif
 #if THESIS_V003_F19_DUAL_DISPLAY == 1 && THESIS_V003_F15_SD_PILOT_ARMED == 1
   capturePeriodicResearchSnapshot();
@@ -568,6 +570,16 @@ void loop() {
 #if THESIS_STUDY_SF_BUILD_ONLY == 1
     char studyMicroUtc[21]{};
     (void)thesisStudySfWeather(lastF10MicroTime,studyUtc(studyMicroUtc),valid?sample.temperatureC:NAN,valid?sample.humidityPercent:NAN,valid?sample.stationPressureHpa:NAN,NAN,weatherState,V003F10Micro::stateName(f10Forecaster.state()),V003F10Micro::patternName(f10Forecaster.pattern()),valid);
+    ResearchLog::Weather research;research.kind="MICRO";research.valid=valid;research.history=f10Forecaster.count();
+    research.t=valid?sample.temperatureC:NAN;research.rh=valid?sample.humidityPercent:NAN;research.p=valid?sample.stationPressureHpa:NAN;
+    research.dhtT=reusedMacro?weatherMeasurement.dhtTempC:sample.dhtTempC;
+    research.dhtRH=reusedMacro?weatherMeasurement.dhtRH:sample.dhtRH;
+    research.bmeT=reusedMacro?weatherMeasurement.bmeTempC:sample.bmeTempC;
+    research.bmeRH=reusedMacro?weatherMeasurement.bmeRH:sample.bmeRH;
+    research.bmeP=reusedMacro?weatherMeasurement.bmeRawPressureHpa:sample.bmeRawPressureHpa;
+    research.microState=V003F10Micro::stateName(f10Forecaster.state());research.pattern=V003F10Micro::patternName(f10Forecaster.pattern());
+    if(valid && f10Forecaster.count()>=11){research.dt=f10Forecaster.deltaTemperature();research.drh=f10Forecaster.deltaHumidity();research.dp=f10Forecaster.deltaPressure();research.dewGap=f10Forecaster.dewPointGap();}
+    research.reused=reusedMacro;thesisResearchWeather(lastF10MicroTime,studyUtc(studyMicroUtc),research);
 #endif
     Serial.printf("[F10-MICRO] valid=%u count=%u/11 state=%s pattern=%s "
                   "dT10=%+.2fC dRH10=%+.2fpp dP10=%+.2fhPa dewGap=%.2fC "

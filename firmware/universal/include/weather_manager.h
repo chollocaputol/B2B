@@ -36,6 +36,9 @@ struct MicroWeatherSample {
   float temperatureC = NAN;
   float humidityPercent = NAN;
   float stationPressureHpa = NAN;
+  // Passive values from the same sensor transaction, not additional I2C reads.
+  float dhtTempC = NAN, dhtRH = NAN;
+  float bmeTempC = NAN, bmeRH = NAN, bmeRawPressureHpa = NAN;
 };
 bool readMicroWeatherSample(MicroWeatherSample &sample);
 #if THESIS_V003_F11_MACRO_FIVE_MEDIAN == 1

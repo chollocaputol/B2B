@@ -1,6 +1,7 @@
 // Included in sd_storage_backend.cpp to reuse its existing private SPI3 mount.
 // CLOUD4 candidate preserves offline defaults and the existing private bench profile.
 #include "dtn_worker.h"
+#include "../../../shared/storage/research_export.h"
 #include "../../../shared/storage/dtn_journal.h"
 #include <WiFi.h>
 #include <esp_http_client.h>
@@ -62,7 +63,56 @@ std::atomic<uint8_t> studyNetState{0};
 bool shorePermitFresh(){const uint32_t stamp=shorePermitStamp.load();return StudyShore::permitFresh(stamp,millis());}
 #endif
 QueueHandle_t studyQueue=nullptr;
+// Separate bounded research queue. Never consumes a DTN slot or owns another mount.
+QueueHandle_t researchQueue=nullptr;
+QueueHandle_t exportQueue=nullptr;
+std::atomic<uint32_t> researchAttempted[2]{{0},{0}}, researchLost[2]{{0},{0}}, researchWritten[2]{{0},{0}};
+std::atomic<bool> researchFault[2]{{false},{false}};
 uint32_t studyNode=0;char studyBoot[37]{};
+void researchSubmit(ResearchLog::Row& row,uint32_t ms,const char* utc,bool encoded){
+ if(!studyContinuous.load())return;
+ const unsigned i=unsigned(row.stream);
+ row.ms=ms;row.number=researchAttempted[i].fetch_add(1)+1;row.lost=researchLost[i].load();
+ if(StudySF::utcValid(utc))memcpy(row.utc,utc,21);
+ if(!encoded||!researchQueue||!studyStorageReady.load()||researchFault[i].load()||xQueueSend(researchQueue,&row,0)!=pdTRUE){
+  const uint32_t lost=researchLost[i].fetch_add(1)+1;
+  if(lost==1||lost%100==0)Serial.printf("[RESEARCH] LOSS stream=%u count=%lu\n",i,(unsigned long)lost);
+ }
+}
+bool exportAllowed(){
+ if(studyContinuous.load()||!studyStorageReady.load()||!studyQueue||uxQueueMessagesWaiting(studyQueue)||!researchQueue||uxQueueMessagesWaiting(researchQueue))return false;
+#if THESIS_STUDY_SF_CLOUD == 1
+ if(shorePermitFresh()||studyNetState.load()!=0)return false;
+#endif
+ return true;
+}
+void exportPoll(const char* root){
+ ResearchExport::Request request;
+ if(!exportQueue||xQueueReceive(exportQueue,&request,0)!=pdTRUE)return;
+ if(!exportAllowed()){Serial.println("[REX] BUSY RECORDING_OR_SHORE");return;}
+ char reply[512];if(!ResearchExport::reply(root,studyNode,request,reply,sizeof(reply)))Serial.println("[REX] ERROR READ_FAILED");
+ else Serial.printf("%s\n",reply);
+}
+void researchPoll(const char* root){
+ static ResearchLog::Writer writers[2];static bool started[2]{};static uint32_t last=0;
+ static uint32_t recordingNumber=0;static bool allocationAttempted=false;
+ ResearchLog::Row row;
+ // One bounded write per pass, after the existing DTN capture has been serviced.
+ if(researchQueue && xQueueReceive(researchQueue,&row,0)==pdTRUE){
+  const unsigned i=unsigned(row.stream);bool ok=!researchFault[i].load();
+  if(ok&&!allocationAttempted){allocationAttempted=true;if(!ResearchLog::nextRecordingNumber(root,studyNode,recordingNumber)){recordingNumber=0;Serial.println("[RESEARCH] NUMBER_ALLOCATION_FAILED; review retained files");}else Serial.printf("[RESEARCH] RECORDING_NUMBER=%02lu\n",(unsigned long)recordingNumber); }
+  if(ok&&!started[i]){started[i]=recordingNumber!=0&&writers[i].begin(root,studyNode,studyBoot,row.stream,recordingNumber);ok=started[i];}
+  if(ok)ok=writers[i].append(studyNode,studyBoot,row);
+  if(ok)researchWritten[i].fetch_add(1);
+  else {researchLost[i].fetch_add(1);if(!researchFault[i].exchange(true))Serial.printf("[RESEARCH] WRITE_FAILED stream=%u; review retained CSV\n",i);}
+ }
+ const uint32_t now=millis();
+ if(uint32_t(now-last)>=30000U){last=now;
+  for(unsigned i=0;i<2;++i)Serial.printf("[RESEARCH] stream=%u attempted=%lu written=%lu lost=%lu fault=%u pending_total=%u\n",i,
+    (unsigned long)researchAttempted[i].load(),(unsigned long)researchWritten[i].load(),(unsigned long)researchLost[i].load(),
+    unsigned(researchFault[i].load()),researchQueue?unsigned(uxQueueMessagesWaiting(researchQueue)):0U);
+ }
+}
 void newUuid(char (&out)[37]){uint8_t bytes[16];esp_fill_random(bytes,sizeof(bytes));StudySF::uuidFromBytes(bytes,out);}
 struct ResponseBuffer {char body[StudySF::MaxReply]{};size_t len=0;bool overflow=false;};
 esp_err_t receiveResponse(esp_http_client_event_t* e){if(e->event_id==HTTP_EVENT_ON_DATA){auto* b=static_cast<ResponseBuffer*>(e->user_data);if(e->data_len<0||size_t(e->data_len)>=sizeof(b->body)-b->len||memchr(e->data,0,size_t(e->data_len))){b->overflow=true;return ESP_FAIL;}memcpy(b->body+b->len,e->data,size_t(e->data_len));b->len+=size_t(e->data_len);b->body[b->len]=0;}return ESP_OK;}
@@ -154,6 +204,9 @@ void studyWorker(void* opaque){
   Serial.printf("[STUDY-SF] STORED %s\n",record.line);
 #endif
   }
+  // Same worker and native mount, with no research upload or reclamation path.
+  researchPoll(mount.root());
+  exportPoll(mount.root());
 #if THESIS_STUDY_SF_OFFLINE_V003 != 1 && (THESIS_STUDY_SF_UNIVERSAL_OFFLINE != 1 || THESIS_STUDY_SF_CLOUD == 1)
   const uint32_t now=millis();
 #if THESIS_STUDY_SF_CLOUD == 1
@@ -212,6 +265,12 @@ bool enqueue(const StudySF::Record& r,bool valid){if(!valid||!studyQueue||xQueue
 } // namespace
 // Keep the positive worker compiled and linked, but provide no runtime grant.
 extern "C" {extern void (*const thesis_study_sf_link_anchor)(void*) __attribute__((used))=studyWorker;}
+bool thesisResearchExportRequest(const char* line){
+ ResearchExport::Request request;
+ if(!ResearchExport::parse(line,request)){Serial.println("[REX] ERROR INVALID_COMMAND");return false;}
+ if(!exportQueue||!exportAllowed()||xQueueSend(exportQueue,&request,0)!=pdTRUE){Serial.println("[REX] BUSY RECORDING_OR_SHORE");return false;}
+ return true;
+}
 bool thesisStudySfConfigured(){return storageUsable(studyConfig);}
 void thesisStudySfSetContinuous(bool continuous){if(thesisStudySfConfigured())studyContinuous.store(continuous);}
 bool thesisStudySfIsContinuous(){return studyContinuous.load();}
@@ -224,7 +283,22 @@ bool thesisStudySfStart(uint32_t node){
 #if THESIS_STUDY_SF_OFFLINE_V003 == 1 || THESIS_STUDY_SF_SYNC_V003 == 1
  if(node!=3U)return false;
 #endif
- if(!thesisStudySfConfigured()||studyQueue||node<1||node>9999)return false;newUuid(studyBoot);if(!studyEncoder.begin(node,studyBoot))return false;studyNode=node;studyQueue=xQueueCreate(8,sizeof(StudySF::Record));if(!studyQueue)return false;if(xTaskCreate(studyWorker,"study-sf",32768,const_cast<StudyConfig*>(&studyConfig),1,nullptr)!=pdPASS){vQueueDelete(studyQueue);studyQueue=nullptr;return false;}return true;}
+ if(!thesisStudySfConfigured()||studyQueue||node<1||node>9999)return false;newUuid(studyBoot);if(!studyEncoder.begin(node,studyBoot))return false;studyNode=node;studyQueue=xQueueCreate(8,sizeof(StudySF::Record));if(!studyQueue)return false;
+ exportQueue=xQueueCreate(1,sizeof(ResearchExport::Request));
+ researchQueue=xQueueCreate(32,sizeof(ResearchLog::Row));
+ if(!researchQueue)Serial.println("[RESEARCH] QUEUE_UNAVAILABLE; DTN unaffected");
+ if(xTaskCreate(studyWorker,"study-sf",32768,const_cast<StudyConfig*>(&studyConfig),1,nullptr)!=pdPASS){vQueueDelete(studyQueue);studyQueue=nullptr;if(researchQueue){vQueueDelete(researchQueue);researchQueue=nullptr;}if(exportQueue){vQueueDelete(exportQueue);exportQueue=nullptr;}return false;}return true;}
+void thesisResearchTelemetry(uint32_t ms,const char* utc,bool tx,const VesselPacket& p,int rc,
+                             const char* rxResult,int rssi,double snr,bool positionValid,uint32_t duration){
+ if(!thesisStudySfIsContinuous())return;
+ ResearchLog::Row row;
+ const bool ok=ResearchLog::telemetryPayload(row,tx,p.originNodeId,p.sequenceNumber,p.timestamp,rc,rxResult,rssi,snr,p.flags,p.hopCount,positionValid,p.latitude_e7,p.longitude_e7,duration);
+ researchSubmit(row,ms,utc,ok);
+}
+void thesisResearchWeather(uint32_t ms,const char* utc,const ResearchLog::Weather& sample){
+ if(!thesisStudySfIsContinuous())return;
+ ResearchLog::Row row;const bool ok=ResearchLog::weatherPayload(row,sample);researchSubmit(row,ms,utc,ok);
+}
 bool thesisStudySfWeather(uint32_t ms,const char* utc,double t,double rh,double p,double trend,unsigned state,const char* micro,const char* pattern,bool valid,const char* macro){if(!thesisStudySfIsContinuous())return false;if(!studyQueue)return false;StudySF::Record r;return enqueue(r,studyEncoder.weather(r,ms,utc,t,rh,p,trend,state,micro,pattern,valid,macro));}
 bool thesisStudySfGps(uint32_t ms,const char* utc,bool fix,double lat,double lon,int battery){if(!thesisStudySfIsContinuous())return false;if(!studyQueue)return false;StudySF::Record r;return enqueue(r,studyEncoder.gps(r,ms,utc,fix,lat,lon,battery));}
 bool thesisStudySfControl(uint32_t ms,const char* utc,const VesselPacket& packet,uint8_t source){if(!studyQueue)return false;StudySF::Record r;return enqueue(r,studyEncoder.control(r,ms,utc,packet,source));}

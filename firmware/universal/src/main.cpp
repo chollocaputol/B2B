@@ -3,8 +3,26 @@
 #include "hardware/i2c_bus.inc"
 
 #include "storage/record_capture.inc"
+#include "hardware/pwr_button.inc"
+#include "../../shared/hardware/display_button_pair.h"
+#ifndef THESIS_IO3_DISPLAY_BUTTON
+#define THESIS_IO3_DISPLAY_BUTTON THESIS_STUDY_SF_UNIVERSAL_OFFLINE
+#endif
+#if THESIS_IO3_DISPLAY_BUTTON != 0 && THESIS_IO3_DISPLAY_BUTTON != 1
+#error "Invalid external display button flag"
+#endif
+#if THESIS_IO3_DISPLAY_BUTTON == 1 && THESIS_STUDY_SF_UNIVERSAL_OFFLINE != 1
+#error "IO3 candidate requires shared study firmware"
+#endif
+static constexpr int kExternalDisplayPin=3;
+static_assert(USER_BUTTON_PIN != kExternalDisplayPin && SOS_BUTTON_GPIO != kExternalDisplayPin,
+              "Display and SOS pins must remain distinct");
+static DisplayButton::Pair displayButtonPair;
 
 void setup() {
+#if THESIS_V003_F13_SUPERVISED_DRIVER == 1
+  V003F13Indicators::Controller::releaseGlobalSleepHold();
+#endif
   Serial.begin(115200);
 #if THESIS_DTN_F25A_BUILD_ONLY == 1
   const bool f25aBound=thesisF25ABindLoop();
@@ -18,15 +36,24 @@ void setup() {
                 WEATHER_FAST_TEST ? "ACCELERATED DEVELOPMENT (NOT REAL 100-MIN HISTORY)" : "FIELD",
                 WEATHER_INTERVAL, WEATHER_HISTORY_SIZE);
 
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
+  ExternalButton::prepare();
+#else
   SOSControls::begin();
+#endif
   PhysicalIndicators::begin();
   pinMode(USER_BUTTON_PIN, INPUT_PULLUP);
-  buttonLastReading = digitalRead(USER_BUTTON_PIN);
-  buttonStableState = buttonLastReading;
-  buttonLastDebounceTime = millis();
-  Serial.println("[OLED] Tap GPIO0: next page; on ALERT page hold >=900ms: LIVE/NORMAL/FRONT/SQUALL demo");
+#if THESIS_IO3_DISPLAY_BUTTON == 1
+  pinMode(kExternalDisplayPin,INPUT_PULLUP); // after reset strapping, never an output
+  Serial.println("[BTN3] GPIO0 + IO3 OLED input; IO2 combined SOS/sleep key; release both to arm");
+#else
+  Serial.println("[BTN3] GPIO0 OLED input; IO3 disabled; release to arm");
+#endif
 
   setupPMU();
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
+  ExternalButton::restoreRails();
+#endif
 #if THESIS_SD_PROBE == 1
   ThesisSD::probe(pmu);
 #endif
@@ -198,7 +225,12 @@ void setup() {
 #else
   Serial.printf("[STUDY-SF] started=%u; build-only; no hardware grant\n",unsigned(sfStarted));
 #endif
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
+  ExternalButton::restoreRecording(sfStarted);
+  Serial.printf("[STUDY-SF] RECORD_MODE=%s; VOLATILE=1\n",thesisStudySfIsContinuous()?"CONTINUOUS":"SOS_ARMED");
+#else
   Serial.println("[STUDY-SF] RECORD_MODE=SOS_ARMED; VOLATILE=1; ROUTINE=OFF");
+#endif
 #endif
 
   // Each boot receives a different first telemetry slot. Subsequent intervals
@@ -262,7 +294,7 @@ void setup() {
   Serial.println("[LAB-RELAY] BUILD=DISABLED");
 #endif
 #if THESIS_V003_F17_INTEGRATED_PREFLIGHT == 1
-  Serial.println("[F17-INTEGRATED] F10_FORECAST=EXPERIMENTAL_VIRTUAL F11_MACRO=REAL F12=VIRTUAL F13_GPIO=DISABLED F16_SD_OLED=ENABLED RELAY=OFF");
+  Serial.printf("[F17-INTEGRATED] F10_FORECAST=EXPERIMENTAL_VIRTUAL F11_MACRO=REAL F12=VIRTUAL LEGACY_F13_GPIO=DISABLED FLEET_GPIO=%s F16_SD_OLED=ENABLED\n", V003F13Indicators::kFleetOutputsEnabled ? "LIVE" : "DISABLED");
 #endif
 #if THESIS_V003_F18_WEATHER_INTERFACE == 1
   Serial.println("[F18-WEATHER] MACRO=EMPIRICAL_100MIN MICRO=EXPERIMENTAL_10_30MIN OLED=LONG_HOLD_PAGE1 SD=V003_SANDBOX GPIO=OFF");
@@ -297,12 +329,77 @@ void setup() {
 // F23D physical end
 #endif
 // F23D readiness end
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
+  ExternalButton::begin();
+#endif
   Serial.println("[TEST] Type TEST ALL, TEST NORMAL, TEST FRONT, TEST SQUALL, TEST BOTH, TEST CALIB, TEST Z, or TEST HELP");
 }
 
 // ============================================================
 // MAIN LOOP
 // ============================================================
+#if THESIS_WXREC1_ENABLED == 1
+// Reuse main-loop sensor ownership. No new worker, PMU rail cycle or SD session.
+static bool wxRecoveryBusy() {
+  return wxRecoveryPhase==WxRecoveryPhase::Pending || wxRecoveryPhase==WxRecoveryPhase::Settling || wxRecoveryPhase==WxRecoveryPhase::Check;
+}
+static void wxRecoveryRequest() {
+  if (wxRecoveryBusy()) return;
+  wxRecoveryReadOK=false; wxRecoveryBmeInit=false; wxRecoveryDhtInit=false;
+  wxRecoverySample=MicroWeatherSample{};
+  wxRecoveryPhase=WxRecoveryPhase::Pending;
+  Serial.println("[WXREC1] REQUEST; NO HISTORY RESET");
+}
+static void wxRecoveryFinish(const MicroWeatherSample& sample, bool valid) {
+  wxRecoverySample=sample; wxRecoveryReadOK=valid;
+  wxRecoveryPhase=WxRecoveryPhase::Done; lastOLEDUpdate=0;
+  // Never ingest this extra diagnostic into either forecast history.
+  if(!valid) invalidateWeatherSnapshotForRecovery();
+  Serial.printf("[WXREC1] CHECK=%s BME_INIT=%u DHT_INIT=%u T=%.2f RH=%.2f P=%.2f; NO MANUAL HISTORY RESET\n",
+      valid?"OK":"FAIL",unsigned(wxRecoveryBmeInit),unsigned(wxRecoveryDhtInit),
+      double(sample.temperatureC),double(sample.humidityPercent),double(sample.stationPressureHpa));
+}
+static bool wxRecoveryDistress() { return hasActiveLocalSOS() || getActiveSOSCount()>0; }
+// Return true only during short post-init settling; ordinary timestamps are
+// never rewritten. An in-progress five-reading macro batch completes first.
+static bool wxRecoveryBeforeWeather() {
+  const bool distress=wxRecoveryDistress();
+  if(distress){wxRecoveryMenuOpen=false;wxRecoveryView=false;}
+  if(wxRecoveryPhase==WxRecoveryPhase::Settling){
+    if(uint32_t(millis()-wxRecoveryInitAt)<2000UL)return true;
+    wxRecoveryPhase=distress?WxRecoveryPhase::Denied:WxRecoveryPhase::Check;
+    lastOLEDUpdate=0;
+  }
+  if(distress && wxRecoveryBusy()){wxRecoveryPhase=WxRecoveryPhase::Denied;return false;}
+  if(wxRecoveryPhase!=WxRecoveryPhase::Pending)return false;
+  if(!f09SensorAuthorized || f19Display.operational()){
+    wxRecoveryPhase=WxRecoveryPhase::Denied;lastOLEDUpdate=0;return false;
+  }
+  if(f11MacroBatch.active())return false;
+  setupSensors(); // re-probe both I2C addresses; no weather history reset
+  wxRecoveryBmeInit=bmeAvailable;wxRecoveryDhtInit=dhtAvailable;
+  wxRecoveryInitAt=millis();wxRecoveryPhase=WxRecoveryPhase::Settling;
+  if(!wxRecoveryBmeInit || !wxRecoveryDhtInit)invalidateWeatherSnapshotForRecovery();
+  lastOLEDUpdate=0;
+  return true;
+}
+// If a real scheduled sample is due, use its actual acquisition for the
+// confirmation screen. Otherwise take ONE extra diagnostic, away from the
+// next scheduled read. No synthetic timestamp, no extra research CSV row.
+static void wxRecoveryAfterWeather() {
+  if(wxRecoveryPhase!=WxRecoveryPhase::Check || f11MacroBatch.active())return;
+  if(wxRecoveryDistress()){wxRecoveryPhase=WxRecoveryPhase::Denied;lastOLEDUpdate=0;return;}
+  const uint32_t now=millis();
+  const uint32_t microElapsed=now-lastF10MicroTime, macroElapsed=now-lastWeatherTime;
+  if(f10InitialSamplePending || f11InitialBatchPending ||
+     microElapsed<2000UL || microElapsed>=V003F10Micro::kIntervalMs-4000UL ||
+     macroElapsed>=WEATHER_INTERVAL-4000UL)return;
+  MicroWeatherSample sample{};
+  const bool valid=readMicroWeatherSample(sample);
+  wxRecoveryFinish(sample,valid);
+}
+#endif
+
 void loop() {
 #if THESIS_SD_LOGGER == 1 && THESIS_DTN_F25A_BUILD_ONLY != 1
 #if THESIS_F06_SD_HYBRID == 1
@@ -346,7 +443,7 @@ void loop() {
   thesisStudySfSetShoreAllowed(studyShore.allowed());
 #endif
 #if THESIS_V003_F19_DUAL_DISPLAY == 1
-  pollDisplayBatteryStatus(); // 15-second cached PMU reading, no OLED I2C reads
+  pollDisplayBatteryStatus(); // PMU capture task removed
 #endif
 #if THESIS_STUDY_SF_BUILD_ONLY == 1
   static uint32_t studyLastGps=0;
@@ -390,6 +487,9 @@ void loop() {
   processSerialTestCommands();
 #endif
 #endif
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
+  ExternalButton::poll();
+#else
   const auto action = SOSControls::pollAction(hasActiveLocalSOS());
   if (action == SOSControls::ButtonAction::StartSOS) {
     Serial.println("[SOS-BUTTON-A] Deliberate 1.5s SOS hold recognized");
@@ -399,6 +499,8 @@ void loop() {
     Serial.println("[SOS-BUTTON-A] Deliberate 5s CANCEL hold recognized");
     cancelActiveSOS();
   }
+
+#endif // shared study uses IO2 five-press/hold, not legacy GPIO2 hold
 
   // CAD uses the same DIO1 as RX_DONE; consume its IRQ before RX polling.
   const TelemetryCadResult macCadCompleted = pollTelemetryCad();
@@ -438,6 +540,9 @@ void loop() {
 #endif
 // F23D SD end
 
+#if THESIS_WXREC1_ENABLED == 1
+  if (!wxRecoveryBeforeWeather()) {
+#endif
 #if THESIS_V003_F08_INDICATOR_BENCH == 0
 #if THESIS_V003_F11_MACRO_FIVE_MEDIAN == 1
   if (f09SensorAuthorized) {
@@ -561,6 +666,9 @@ void loop() {
     } else {
       valid = readMicroWeatherSample(sample);
     }
+#if THESIS_WXREC1_ENABLED == 1
+    if(wxRecoveryPhase==WxRecoveryPhase::Check) wxRecoveryFinish(sample,valid);
+#endif
     if (valid) {
       f10Forecaster.ingest(lastF10MicroTime, sample.temperatureC,
                            sample.humidityPercent, sample.stationPressureHpa);
@@ -608,6 +716,11 @@ void loop() {
 #endif
 #endif
   }
+#endif
+
+#if THESIS_WXREC1_ENABLED == 1
+  wxRecoveryAfterWeather();
+  } // post-init settle gates only the weather acquisition section
 #endif
 
   // Live authoritative inputs only; OLED demo modes never reach physical outputs.

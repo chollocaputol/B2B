@@ -15,6 +15,10 @@ bool thesisStudySfStart(uint32_t node);
 void thesisStudySfSetContinuous(bool continuous);
 bool thesisStudySfIsContinuous();
 bool thesisStudySfStorageReady();
+// Main-loop-only irreversible request. 0 running, 1 requested, 2 ready, 3 failed.
+// No power-off authorization implied by this interface alone.
+bool thesisStudySfRequestShutdown();
+uint8_t thesisStudySfShutdownState();
 #if THESIS_STUDY_SF_CLOUD == 1
 void thesisStudySfSetShoreAllowed(bool allowed);
 uint8_t thesisStudySfNetworkState(); // 0 off, 1 connecting, 2 connected, 3 stop pending

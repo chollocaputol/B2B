@@ -22,13 +22,16 @@ void handleOLEDButton() {
     lastOLEDUpdate=0;
   }
 #endif
-  const int reading = digitalRead(USER_BUTTON_PIN);
-  if (OLEDButton::stableEdge(reading, buttonLastReading, buttonStableState,
-                             buttonLastDebounceTime, millis(), BUTTON_DEBOUNCE_MS)) {
-    if (buttonStableState == LOW) {
-      buttonPressStartedAt = millis();
-    } else {
-      unsigned long duration = millis() - buttonPressStartedAt;
+  uint32_t releasedDuration=0;
+  if (displayButtonPair.poll(millis(),digitalRead(USER_BUTTON_PIN)==LOW,
+#if THESIS_IO3_DISPLAY_BUTTON == 1
+      digitalRead(kExternalDisplayPin)==LOW,
+#else
+      false,
+#endif
+      BUTTON_DEBOUNCE_MS,releasedDuration)) {
+    { // preserve the existing release-only navigation body
+      const unsigned long duration = releasedDuration;
 #if THESIS_V003_F19_DUAL_DISPLAY == 1
       // SOS still preempts the display initially and after idle. GPIO0 can
       // VIEW other pages or choose a received SOS without altering distress.
@@ -92,6 +95,9 @@ void handleOLEDButton() {
               Serial.println("[F19-UI] OLED_SCREEN_OFF ONLY; CORE_RUNNING=1");
             else if (choice==V003F19Display::HomeChoice::Development) {
               oledPage=0; selectedOLEDPeerId=0; oledPeerMenuOpen=false;
+#if THESIS_WXREC1_ENABLED == 1
+              wxRecoveryMenuOpen=false;wxRecoveryView=false;
+#endif
               sosMenuOpen=false; alertDemoMode=0; selectedSOSOrigin=0; selectedSOSEvent=0;
 #if THESIS_SD_OLED_UI == 1
               sdOLEDSubview=0;
@@ -145,11 +151,30 @@ void handleOLEDButton() {
       }
 #endif
 #if THESIS_V003_F18_WEATHER_INTERFACE == 1
+#if THESIS_WXREC1_ENABLED == 1
+      if (oledPage == 1 && wxRecoveryMenuOpen) {
+        if(duration < BUTTON_LONG_PRESS_MS) wxRecoveryCursor=(wxRecoveryCursor+1U)%4U;
+        else {
+          wxRecoveryMenuOpen=false;
+          switch(wxRecoveryCursor){
+            case 0: f18WeatherMicroView=false; wxRecoveryView=false; break;
+            case 1: f18WeatherMicroView=true; wxRecoveryView=false; break;
+            case 2: wxRecoveryView=true; wxRecoveryRequest(); break;
+            default: wxRecoveryView=false; break;
+          }
+        }
+      } else if (oledPage == 1 && duration >= BUTTON_LONG_PRESS_MS) {
+        wxRecoveryMenuOpen=true; wxRecoveryCursor=3U; // safe default BACK
+      } else if (oledPage == 1 && wxRecoveryView) {
+        wxRecoveryView=false; // tap returns to macro/micro display
+      } else
+#else
       if (oledPage == 1 && duration >= BUTTON_LONG_PRESS_MS) {
         f18WeatherMicroView = !f18WeatherMicroView;
         Serial.printf("[F18-WX-UI] VIEW=%s OUTPUTS=OFF\n",
                       f18WeatherMicroView ? "MICRO_EXPERIMENTAL" : "MACRO_EMPIRICAL");
       } else
+#endif
 #endif
       if (oledPage == 2 && duration >= BUTTON_LONG_PRESS_MS) {
         if (oledPeerMenuOpen) confirmOLEDPeerMenu();

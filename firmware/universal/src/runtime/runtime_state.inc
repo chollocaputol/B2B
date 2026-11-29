@@ -397,11 +397,17 @@ static_assert(!PhysicalIndicators::kOutputsEnabled &&
               PhysicalIndicators::kBuzzerDriverPin == -1,
               "F12 preview makes no physical indicator GPIO assignments");
 #endif
+#if THESIS_GPIO2_FLEET_OUTPUTS && THESIS_V003_F13_SUPERVISED_DRIVER != 1
+#error "GPIO2 requires the existing supervised indicator controller"
+#endif
 #if THESIS_V003_F13_SUPERVISED_DRIVER == 1
 #include "supervised_indicators.h"
 #if THESIS_V003_F17_INTEGRATED_PREFLIGHT == 1
-static_assert(!V003F13Indicators::kPhysicalOutputsEnabled,
-              "F17 integrated preflight must never enable F13 physical GPIO");
+static_assert(!V003F13Indicators::kLegacyOutputsEnabled,
+              "F17 integrated preflight must never enable legacy F13 physical GPIO");
+// Explicit later fleet extension only; the legacy F13/F25A flag restrictions stay intact.
+static_assert(!V003F13Indicators::kFleetOutputsEnabled || THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1,
+              "GPIO2 output owner requires the shared study architecture");
 #endif
 #if THESIS_V003_F12_INDICATOR_PREVIEW != 1 || THESIS_V003_F08_INDICATOR_BENCH != 0 || \
     THESIS_V003_F08_LED_BENCH != 0 || THESIS_V003_F08_BUZZER_PREFLIGHT != 0 || \
@@ -545,6 +551,17 @@ const unsigned long BUTTON_LONG_PRESS_MS = 900UL;
 // Hold GPIO0 on the existing weather page to toggle MACRO / MICRO.
 // Does not change SOS menu, storage mode, sensor clocks or OLED page count.
 static bool f18WeatherMicroView = false;
+// WXREC1 is limited to the real-time shared study sensor pipeline.
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1 && THESIS_V003_F19_DUAL_DISPLAY == 1 && THESIS_V003_F11_MACRO_FIVE_MEDIAN == 1 && THESIS_V003_F08_INDICATOR_BENCH == 0
+#define THESIS_WXREC1_ENABLED 1
+static bool wxRecoveryMenuOpen = false, wxRecoveryView = false;
+static uint8_t wxRecoveryCursor = 3;
+enum class WxRecoveryPhase : uint8_t { Idle, Pending, Settling, Check, Done, Denied };
+static WxRecoveryPhase wxRecoveryPhase = WxRecoveryPhase::Idle;
+static uint32_t wxRecoveryInitAt = 0;
+static bool wxRecoveryReadOK = false, wxRecoveryBmeInit = false, wxRecoveryDhtInit = false;
+static MicroWeatherSample wxRecoverySample{};
+#endif
 #endif
 #if THESIS_V003_F19_DUAL_DISPLAY == 1
 // Volatile operational menu / OLED sleep. Navigation does not own radio or SOS.

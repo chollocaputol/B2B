@@ -896,6 +896,45 @@ void oledMicroWeatherPage() {
 #endif
 
 void oledWeatherPage() {
+#if THESIS_WXREC1_ENABLED == 1
+  if(wxRecoveryMenuOpen || wxRecoveryView){
+    u8g2.clearBuffer();u8g2.setFont(u8g2_font_6x10_tf);
+    char line[32];
+    if(wxRecoveryMenuOpen){
+      u8g2.drawStr(0,9,"WEATHER MENU 2/" OLED_PAGE_TOTAL);
+      const char* choices[]={"MACRO VIEW","MICRO VIEW","REINIT SENSORS","BACK"};
+      for(uint8_t i=0;i<4;i++){
+        snprintf(line,sizeof(line),"%c %s",i==wxRecoveryCursor?'>':' ',choices[i]);
+        u8g2.drawStr(0,21+10*i,line);
+      }
+      u8g2.drawStr(0,63,"TAP:MOVE HOLD:SET");
+    }else{
+      u8g2.drawStr(0,9,"SENSOR REINIT 2/" OLED_PAGE_TOTAL);
+      const char* status="READY";
+      switch(wxRecoveryPhase){
+        case WxRecoveryPhase::Pending: status="WAIT: MACRO IDLE";break;
+        case WxRecoveryPhase::Settling: status="INITIALIZING";break;
+        case WxRecoveryPhase::Check: status="CHECKING READINGS";break;
+        case WxRecoveryPhase::Done: status=wxRecoveryReadOK?"READINGS OK":"READINGS FAILED";break;
+        case WxRecoveryPhase::Denied: status="RETRY LATER";break;
+        default:break;
+      }
+      u8g2.drawStr(0,19,status);
+      snprintf(line,sizeof(line),"DHT:%s BME:%s",wxRecoveryDhtInit?"OK":"--",wxRecoveryBmeInit?"OK":"--");
+      u8g2.drawStr(0,29,line);
+      if(wxRecoveryReadOK){
+        snprintf(line,sizeof(line),"T:%.1fC RH:%.1f%%",double(wxRecoverySample.temperatureC),double(wxRecoverySample.humidityPercent));
+        u8g2.drawStr(0,39,line);
+        snprintf(line,sizeof(line),"P:%.1fhPa CHECK",double(wxRecoverySample.stationPressureHpa));
+      }else{
+        u8g2.drawStr(0,39,"T:-- RH:--");strcpy(line,"P:--");
+      }
+      u8g2.drawStr(0,49,line);
+      u8g2.drawStr(0,59,"TAP:BACK HOLD:MENU");
+    }
+    u8g2.sendBuffer();return;
+  }
+#endif
 #if THESIS_V003_F18_WEATHER_INTERFACE == 1
   if (f18WeatherMicroView) { oledMicroWeatherPage(); return; }
   {  // Isolate F18 renderer locals from legacy renderer.

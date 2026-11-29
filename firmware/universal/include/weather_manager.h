@@ -29,6 +29,8 @@ enum WeatherState : uint8_t {
 // The I2C switch remains owned by main.cpp and shared with the OLED.
 void switchI2C(uint8_t sda, uint8_t scl);
 void setupSensors();
+// Clear failed manual-check presentation without resetting valid history.
+void invalidateWeatherSnapshotForRecovery();
 void processWeather();
 #if THESIS_V003_F10_MICRO_NOWCAST == 1
 // Separate one-minute physical acquisition. Never changes macro/Zambretti state.

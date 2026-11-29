@@ -134,7 +134,23 @@ WeatherDecision evaluateWeather(float pressure, const float *history, uint8_t co
                                 float currentT, float currentRH, bool comparable);
 void runWeatherAlgorithmTests(const char *requested);
 
+void invalidateWeatherSnapshotForRecovery() {
+  const uint32_t originalSampleMs=weatherMeasurement.uptimeMs;
+  dhtReadingValid=false; bmePressureReadingValid=false; tempHumidityReadingValid=false;
+  tempHumidityFromDHT=false; weatherInputsValid=false;
+  temperatureC=NAN; humidityPercent=NAN; pressureStationHpa=NAN; pressureMSL=NAN;
+  pressureDelta=NAN; temperatureChangeC=NAN; humidityChangePoints=NAN;
+  weatherState=WEATHER_CALIBRATING; sensorFusionState=WEATHER_CALIBRATING; zambrettiIndex=0;
+  weatherMeasurement=WeatherMeasurement{};
+  weatherMeasurement.uptimeMs=originalSampleMs;
+  weatherMeasurement.historyCount=historyCount;
+  // Scheduled acquisitions alone decide whether the actual windows survive.
+}
+
 void setupSensors() {
+  // A failed retry must not inherit an earlier successful begin().
+  bmeAvailable=false;
+  dhtAvailable=false;
   Serial.println("[SENSOR] Starting sensor diagnostics");
 
   // ----------------------------------------------------------

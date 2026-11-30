@@ -435,6 +435,88 @@ V003F21WeatherDisplay::View oledF21WeatherView(){
   x.microState=static_cast<uint8_t>(f10Forecaster.state());
   return V003F21WeatherDisplay::select(x);
 }
+#if THESIS_V003_F11_MACRO_FIVE_MEDIAN == 1
+#include "zambretti_100min.h"
+// WXALG1R1: full descriptive forecast, orientation-aware word wrapping.
+struct WxUiForecast { const char* text; const char* tendency; const char* note; bool partial; };
+static WxUiForecast wxUiForecast(const V003F21WeatherDisplay::View& v,float p,float dp,unsigned index){
+  using M=V003F21WeatherDisplay::Macro; using U=V003F21WeatherDisplay::Micro;
+  using S=Zambretti100::Status;
+  const bool ma=v.current==M::Steady||v.current==M::Front||v.current==M::Squall;
+  const bool mi=v.micro==U::NoPattern||v.micro==U::Candidate||v.micro==U::RiskWatch;
+  const auto z=Zambretti100::evaluate(p,dp);
+  const bool mapped=ma&&z.status==S::Valid&&z.index==index;
+  const char* trend=ma&&isfinite(dp)?Zambretti100::branchText(z.branch):"--";
+  if(!isfinite(p))trend="--";
+  const bool gap=!mapped||!mi;
+  if(v.current==M::Squall)return {"SQUALL SIGNAL",trend,"",gap};
+  if(v.micro==U::RiskWatch)return {"RISK WATCH",trend,v.current==M::Front?"EXP+FRONT":"10-30m EXP",gap};
+  if(v.micro==U::Candidate)return {"DEVELOPING",trend,v.current==M::Front?"EXP+FRONT":"10-30m EXP",gap};
+  if(mapped)return {Zambretti100::description(z.index),trend,v.current==M::Front?"FRONT":"",gap};
+  if(ma)return {z.status==S::OutOfDomain?"OUT OF DOMAIN":"FORECAST UNAVAILABLE",trend,v.current==M::Front?"FRONT":"",true};
+  if(v.current==M::SensorError||v.current==M::Stale)return {"NO DATA",trend,"",true};
+  return {"CALIBRATING",trend,"",true};
+}
+static void wxCenter(const char* text,int width,int baseline){
+  const int w=u8g2.getStrWidth(text);if(w<=width)u8g2.drawStr((width-w)/2,baseline,text);
+}
+// Greedy whole-word layout measured with the actual selected U8g2 font.
+static unsigned wxWrap(const char* text,int width,char (&lines)[8][64]){
+  unsigned n=0;size_t used=0;lines[0][0]=0;
+  while(*text){
+    while(*text==' ')++text;if(!*text)break;
+    size_t word=0;while(text[word]&&text[word]!=' ')++word;
+    if(word>=sizeof(lines[0]))return 0;
+    char trial[64]={};
+    if(used+word+2<=sizeof(trial)){
+      snprintf(trial,sizeof(trial),"%s%s%.*s",lines[n],used?" ":"",int(word),text);
+    }
+    if(!trial[0]||u8g2.getStrWidth(trial)>width-4){
+      if(!used||++n>=8)return 0;
+      snprintf(lines[n],sizeof(lines[n]),"%.*s",int(word),text);
+      if(u8g2.getStrWidth(lines[n])>width-4)return 0;
+    }else memcpy(lines[n],trial,strlen(trial)+1);
+    used=strlen(lines[n]);text+=word;
+  }
+  return used?n+1:0;
+}
+static void wxDrawForecast(bool portrait){
+  const auto f=wxUiForecast(oledF21WeatherView(),pressureMSL,pressureDelta,zambrettiIndex);
+  const int width=portrait?64:128;
+  u8g2.clearBuffer();u8g2.setFont(u8g2_font_5x8_tf);
+  u8g2.drawBox(0,0,width,portrait?23:13);u8g2.setDrawColor(0);
+  if(portrait){wxCenter("WEATHER",width,9);wxCenter("FORECAST",width,19);}
+  else wxCenter("WEATHER FORECAST",width,10);
+  u8g2.setDrawColor(1);
+  char lines[8][64]={};u8g2.setFont(u8g2_font_7x14B_tf);
+  unsigned n=wxWrap(f.text,width,lines);int step=15;
+  const int top=portrait?26:15,bottom=portrait?94:45;
+  if(!n||int(n)*step>bottom-top){u8g2.setFont(u8g2_font_5x8_tf);memset(lines,0,sizeof(lines));n=wxWrap(f.text,width,lines);step=10;}
+  if(n&&int(n)*step<=bottom-top){int y=top+(bottom-top-int(n)*step)/2+step-2;for(unsigned i=0;i<n;++i)wxCenter(lines[i],width,y+int(i)*step);}
+  else {u8g2.setFont(u8g2_font_5x8_tf);wxCenter("TEXT ERROR",width,(top+bottom)/2);}
+  u8g2.setFont(u8g2_font_5x8_tf);char pressure[20];snprintf(pressure,sizeof(pressure),"P: %s",f.tendency);
+  const bool sos=V003F19Display::emergencyActive(hasActiveLocalSOS(),getActiveSOSCount());
+  if(portrait){
+    u8g2.drawHLine(0,96,64);wxCenter(pressure,64,105);
+    // Alternate only the secondary notice; the forecast itself never scrolls.
+    const char* secondary=f.note[0]&&(!f.partial||((millis()/2000U)%2U==0U))?f.note:f.partial?"PARTIAL DATA":"";
+    wxCenter(secondary,64,115);
+  }else{
+    u8g2.drawHLine(0,46,128);u8g2.drawStr(2,55,pressure);
+    if(f.note[0]){int w=u8g2.getStrWidth(f.note);if(126-w>u8g2.getStrWidth(pressure)+4)u8g2.drawStr(126-w,55,f.note);}
+    if(f.partial&&!sos)u8g2.drawStr(2,63,"PARTIAL DATA");
+    // During SOS browse, persistent SOS footer takes priority; partial status
+    // remains visible in the main footer by alternating with the note.
+    if(f.partial&&sos&&((millis()/2000U)%2U==0U)){
+      u8g2.setDrawColor(0);u8g2.drawBox(0,47,128,10);u8g2.setDrawColor(1);wxCenter("PARTIAL DATA",128,55);
+    }
+  }
+  oledF21Dots(portrait,1);
+}
+void oledF21PortraitWeatherPage(){wxDrawForecast(true);}
+void oledF21LandscapeWeatherPage(){wxDrawForecast(false);}
+
+#else
 void oledF21PortraitWeatherPage(){
   oledF21PortraitTop("WEATHER");
   const auto v=oledF21WeatherView();
@@ -477,6 +559,7 @@ void oledF21LandscapeWeatherPage(){
   // F21R4: no cosmetic weather guidance footer.
   oledF21Dots(false,1);
 }
+#endif
 void oledF21PortraitPeerMenu(){
   oledF21PortraitTop(V003F19Display::emergencyActive(hasActiveLocalSOS(),getActiveSOSCount())?
                      "SOS PEERS":"PEER MENU");

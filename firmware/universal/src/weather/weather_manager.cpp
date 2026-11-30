@@ -27,6 +27,7 @@ extern bool f23dHandleDiagnosticCommand(const char* line);
 #include <DHT20.h>
 #if THESIS_V003_F11_MACRO_FIVE_MEDIAN == 1
 #include "macro_weather.h"
+#include "zambretti_100min.h"
 #endif
 
 // Shared OLED bus restored after each weather reading cycle.
@@ -491,7 +492,11 @@ void processWeather() {
     // Next insertion overwrites the *oldest* of ten previous median points.
     // At the eleventh point that oldest median is 100 minutes old.
     decision.dP = pressureMSL - pressureHistory[historyIndex];
-    decision.z = calculateZambretti(pressureMSL, decision.dP);
+    const auto z=Zambretti100::evaluate(pressureMSL, decision.dP);
+    decision.z=z.index; // 0 is unavailable, never a mapped forecast.
+    Serial.printf("[WXALG1-Z] branch=%s raw=%.6f Z=%u status=%s Pmsl=%.6f dP=%+.6f\n",
+                  Zambretti100::branchText(z.branch), double(z.raw), unsigned(z.index),
+                  Zambretti100::statusText(z.status), double(pressureMSL), double(decision.dP));
     if (decision.fusion == WEATHER_SQUALL) decision.state = WEATHER_SQUALL;
     else if (decision.dP < -1.6f) decision.state = WEATHER_FRONT;
     else decision.state = WEATHER_NORMAL;
@@ -675,6 +680,9 @@ uint8_t calculateFusion(float deltaT, float deltaH) {
 }
 
 uint8_t calculateZambretti(float p, float trend) {
+#if THESIS_V003_F11_MACRO_FIVE_MEDIAN == 1
+  return Zambretti100::evaluate(p,trend).index;
+#else
   float z;
   if (trend < -0.5f) z = 127.0f - (0.12f * p);
   else if (trend > 0.5f) z = 185.0f - (0.16f * p);
@@ -686,6 +694,7 @@ uint8_t calculateZambretti(float p, float trend) {
     Serial.printf("[Z-CHECK] Unexpected Z=%u Pmsl=%.2f trend=%+.2f\n", result, p, trend);
   }
   return result;
+#endif
 }
 
 const char *weatherName(uint8_t state) {

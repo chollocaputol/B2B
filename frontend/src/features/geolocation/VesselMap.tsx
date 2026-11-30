@@ -142,7 +142,7 @@ export default function VesselMap({ study, devices, readings, sosEvents, selecte
         return () => { clearTapForSelection.current = () => { }; hovered = null; focused = null; tapped = null; dismiss(); instance.off('moveend zoomend resize', redrawDistance); instance.off('click', dismiss); host.removeEventListener('keydown', onEscape, true); if (instance.hasLayer(observations)) instance.removeLayer(observations); markers.current = {}; };
     }, [devices, readings, sosEvents, now, onSelect, synchronized, mapSession, study, studyPhase]);
     useLayoutEffect(() => {
-        Object.entries(markers.current).forEach(([id, marker]) => marker.getElement()?.classList.toggle('is-selected', id === selectedId));
+        Object.entries(markers.current).forEach(([id, marker]) => { marker.getElement()?.classList.toggle('is-selected', id === selectedId); const alert = marker.getElement()?.classList.contains('has-sos'); marker.setZIndexOffset(alert ? 1000 : id === selectedId ? 500 : 0); });
         clearTapForSelection.current(selectedId);
         if (activeInfo.current && activeInfo.current.id !== selectedId) dismissInfo(map.current, activeInfo);
         // Selection changes highlight only. Explicit map reset remains available.
@@ -163,7 +163,7 @@ export default function VesselMap({ study, devices, readings, sosEvents, selecte
     }, [showTiles, mapSession]);
     const selected = getLastPosition(readings, selectedId, now);
     return <section className="panel vessel-map-panel" id="vessel-map">
-        <div className="panel-heading"><div><h2><Navigation size={16} /> Vessel locations <span className="live-label">{synchronized ? 'LAST TIMED FIX' : 'SAMPLE POSITIONS'}</span></h2><p>Iligan Bay · Barangay Acmac, Iligan City</p></div><button className="map-reset" onClick={() => map.current?.setView([8.283, 124.245], 13)} aria-label="Reset map to Acmac area"><LocateFixed size={16} /></button></div>
+        <div className="panel-heading"><div><h2><Navigation size={16} /> Vessel locations <span className="live-label">{synchronized ? 'LAST TIMED FIX' : 'SAMPLE POSITIONS'}</span></h2><p>Iligan Bay · Barangay Acmac, Iligan City</p></div><button className="map-reset" onClick={() => map.current?.setView(selected ? [selected.latitude!, selected.longitude!] : [8.283, 124.245], 13)} aria-label="Center on selected vessel (or Acmac if no fix)" title="Center on selected vessel"><LocateFixed size={16} /></button></div>
 
         <div className="map-container" ref={container} role="region" aria-label={synchronized ? 'Last timed synchronized vessel GPS fixes' : 'Interactive map of fictional sample vessel positions near Acmac'} />
         {showTiles && tileError && <div className="map-error" role="status">Some basemap tiles could not load. Vessel markers and available coordinates remain visible.</div>}

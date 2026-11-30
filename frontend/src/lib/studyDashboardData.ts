@@ -20,7 +20,7 @@ export function studyDashboard(rows: Row[], now: number, registry: RegistryRow[]
         latestBattery[d.id] = recordedBattery(observations, d.id, now);
         const weather = observations.filter(r => r.record_json.kind === 'weather' && String(r.recorder_node_id) === d.id && capture(r) <= now);
         const grouped = new Map<number, Row[]>(); for (const r of weather) { const t = capture(r); grouped.set(t, [...(grouped.get(t) ?? []), r]); }
-        for (const group of grouped.values()) { const r = latestTimed(group); if (r) readings.push(reading(r)); else readings.push({ ...reading(group[0]), temperature: null, humidity: null, pressure: null, pressureTrend: null, weatherState: -1 }); }
+        for (const group of grouped.values()) { const r = latestTimed(group); if (r) { const m = latestTimed(group.filter(x => macroCandidate(x.record_json.payload))); const macro = m ? macroObservation(m.record_json.payload) : null; readings.push({ ...reading(r), pressureTrend: macro?.inputValid && macro.historyCount === 10 && macro.state !== 0 ? macro.trend : null }); } else readings.push({ ...reading(group[0]), temperature: null, humidity: null, pressure: null, pressureTrend: null, weatherState: -1 }); }
         const w = latestTimed(weather); if (w) latestWeather[d.id] = reading(w);
         const g = latestTimed(observations.filter(r => r.record_json.kind === 'gps').filter(r => { const q = r.record_json.payload, lat = numberOrNull(q.latitude), lon = numberOrNull(q.longitude); return String(r.recorder_node_id) === d.id && capture(r) <= now && q.gps_fix === true && lat !== null && lon !== null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180; })); if (g) positions.push(reading(g));
     }
@@ -28,11 +28,14 @@ export function studyDashboard(rows: Row[], now: number, registry: RegistryRow[]
 }
 export function describeRecord(r: Row): string {
     const p = r.record_json.payload, val = (x: unknown) => numberOrNull(x) ?? 'Unavailable';
+    const fmt=(x:unknown,d=1)=>numberOrNull(x)?.toFixed(d)??'Unavailable';
     const micro = p.micro as { input_valid?: boolean; state?: string; pattern?: string } | null | undefined;
-    const microLabel = micro?.input_valid === true && typeof micro.state === 'string' && typeof micro.pattern === 'string' ? `${micro.state} / ${micro.pattern}` : 'Unavailable';
+    const microLabel = micro && micro.input_valid === false ? 'Invalid input' : micro?.input_valid === true && typeof micro.state === 'string' && typeof micro.pattern === 'string' ? `${({NO_PATTERN:'No pattern recorded', CANDIDATE:'Developing conditions', EXPERIMENTAL_RISK_WATCH:'Risk watch', WARMUP:'Warm-up', INVALID:'Invalid state'} as Record<string,string>)[micro.state] ?? 'Unrecognized state'}${micro.pattern === 'NONE' ? '' : ' / ' + (({RISE_COOL_MOIST:'Rising pressure, cooling and moistening', FALL_COOL_MOIST:'Falling pressure, cooling and moistening'} as Record<string,string>)[micro.pattern] ?? 'Unrecognized pattern')}` : 'Unavailable';
     const macro = macroObservation(p), weatherOutput = macroCandidate(p) ? `macro ${macroResultLabel(macro)}; index ${macroIndexLabel(macro)}` : `micro ${microLabel}`;
+    const withUnit=(x:unknown,d:number,unit:string)=>numberOrNull(x)===null?'Unavailable':`${fmt(x,d)} ${unit}`;
+    const macroChange=macroCandidate(p) || numberOrNull(p.pressure_trend_hpa)!==null ? `; macro change ${withUnit(p.pressure_trend_hpa,2,'hPa')}` : '';
     const battery = batteryPercent(p.battery_percent), batterySuffix = Object.hasOwn(p, 'battery_percent') ? `; battery ${battery === null ? 'Unavailable' : battery + ' % (recorded estimate)'}` : '';
-    switch (r.record_json.kind) { case 'weather': return `${val(p.temperature_c)} °C; ${val(p.humidity_percent)} %; ${val(p.pressure_hpa)} hPa; trend ${val(p.pressure_trend_hpa)} hPa; ${weatherOutput}`; case 'gps': return (p.gps_fix === true ? `GPS fix: ${val(p.latitude)}, ${val(p.longitude)}` : 'No GPS fix') + batterySuffix; default: return `${r.record_json.kind.toUpperCase()} · origin ${val(p.origin_node_id)}, event ${val(p.event_id)} · ${p.source === 'local' ? 'Local' : 'Received'}`; }
+    switch (r.record_json.kind) { case 'weather': return `${withUnit(p.temperature_c,1,'°C')}; ${withUnit(p.humidity_percent,1,'%')}; ${withUnit(p.pressure_hpa,1,'hPa')}${macroChange}; ${weatherOutput}`; case 'gps': return (p.gps_fix === true ? `GPS fix: ${fmt(p.latitude,6)}, ${fmt(p.longitude,6)}` : 'No GPS fix') + batterySuffix; default: return `${r.record_json.kind.toUpperCase()} · origin ${val(p.origin_node_id)}, event ${val(p.event_id)} · ${p.source === 'local' ? 'Local' : 'Received'}`; }
 }
 export function studyCsv(rows: Row[]): string {
     const quote = (v: unknown) => '"' + String(v ?? '').replace(/"/g, '""') + '"';

@@ -1,6 +1,9 @@
 import type { MouseEvent } from 'react';
 import EmergencyHistory from '../emergency/EmergencyHistory';
 import WeatherLayers from '../weather/WeatherLayers';
+import { recordedMacro } from '../weather/wxbatPresentation';
+import { recordedWeather } from '../weather/weatherPresentation';
+import { summaryChoice } from '../../lib/fe12';
 import { batteryLabel, batteryAge } from '../weather/wxbatPresentation';
 import type { ViewSnapshot } from '../../lib/relationalViews';
 import { Anchor, ArrowRight, BatteryMedium, CloudSun, Compass, Droplets, Gauge, MapPin, ShieldAlert, Thermometer } from 'lucide-react';
@@ -12,7 +15,7 @@ import { sectionPath, type Section } from '../../routes';
 import { emergencyReports, summarizeEmergencyReports, reportTime } from '../geolocation/vesselPopup';
 import { distanceToShore, distanceText, vesselContext } from '../geolocation/geolocation';
 
-type Props = { views?: ViewSnapshot; devices: Device[]; readings: Reading[]; sosEvents: SosEvent[]; selectedId: string; now: number; onSelect: (id: string) => void; study?: ReturnType<typeof studyDashboard>; mapSession?: MapSession; tilesEnabled: boolean; studyPhase?: SnapshotPhase; section?: Exclude<Section, 'records'>; onViewSos: (event: MouseEvent<HTMLAnchorElement>) => void };
+type Props = { views?: ViewSnapshot; devices: Device[]; readings: Reading[]; sosEvents: SosEvent[]; selectedId: string; now: number; onSelect: (id: string) => void; study?: ReturnType<typeof studyDashboard>; mapSession?: MapSession; tilesEnabled: boolean; studyPhase?: SnapshotPhase; section?: Exclude<Section, 'records'>; onViewSos: (event: MouseEvent<HTMLAnchorElement>) => void; onViewWeather: (event: MouseEvent<HTMLAnchorElement>) => void };
 function OverviewSos(props: Props) {
     const { study, studyPhase, now, sosEvents, devices, onViewSos } = props;
     const pending = !!study && studyPhase === 'loading', failed = !!study && studyPhase === 'error';
@@ -48,16 +51,20 @@ export default function MarineOverview(props: Props) {
     const hasWeather = latest?.temperature !== null && latest?.temperature !== undefined;
     const section = props.section ?? 'overview';
     const overview = section === 'overview';
+    const macro = recordedMacro(props.study?.observations, selectedId, now), micro = recordedWeather(props.study?.observations, selectedId, now);
+    const summary = summaryChoice(macro.macro, macro.captureAt, micro.micro, micro.captureAt);
     return <div className={overview ? 'marine-grid overview-map-first' : 'marine-grid section-single'}>
         {(overview || section === 'vessels') && <VesselMap {...props} readings={props.study?.positions ?? readings} synchronized={!!props.study} />}
         {(overview || section === 'weather' || section === 'sos') && <div className="marine-side">
-            {overview && <section className="panel weather-panel" id="weather"><div className="panel-heading"><div><h2><CloudSun size={17} /> Weather at the vessel</h2><p>{loading ? 'Loading vessel…' : failed ? 'Vessel unavailable' : vessel?.name ?? 'No vessel selected'} · {props.study ? 'last timed synchronized measurement' : 'local sensor sample'}</p></div><span className="weather-icon"><CloudSun size={30} /></span></div>
-                <div className="weather-main"><div><strong>{loading ? <span className="value-skeleton" aria-label="Loading temperature" /> : hasWeather ? latest!.temperature!.toFixed(1) : '—'}<span>°C</span></strong><p>{loading ? 'Loading weather…' : failed ? 'Unable to load weather' : !vessel ? 'No vessel selected' : hasWeather ? 'Air temperature' : 'Weather sensors unavailable'}</p></div><span className={`weather-state state-${weather}`}>{loading ? 'Loading…' : failed || !vessel ? 'Unavailable' : weatherLabel(weather)}</span></div>
-                <div className="weather-details"><div><Droplets size={15} /><span>Humidity</span><strong>{loading ? 'Loading…' : latest?.humidity != null ? `${latest.humidity.toFixed(1)} %` : 'Unavailable'}</strong></div><div><Gauge size={15} /><span>Pressure</span><strong>{loading ? 'Loading…' : latest?.pressure != null ? `${latest.pressure.toFixed(1)} hPa` : 'Unavailable'}</strong></div><div><Thermometer size={15} /><span>Pressure trend</span><strong>{loading ? 'Loading…' : latest?.pressureTrend != null ? `${latest.pressureTrend > 0 ? '+' : ''}${latest.pressureTrend.toFixed(1)} hPa` : 'Unavailable'}</strong></div></div>
-                <div className="weather-note">{latest ? `${props.study ? 'Captured' : 'Last packet'} ${ageLabel(latest.timestamp, now)} · ` : ''}Sensor state only; not an official forecast.</div>
+            {overview && <section className="panel weather-panel" id="weather"><div className="panel-heading"><div><h2><CloudSun size={17} /> Weather outlook</h2><p>{vessel?.name ?? 'No vessel selected'} · {props.study ? 'Recorded device outlook' : 'Fictional sample'}</p></div><span className="weather-icon"><CloudSun size={30} /></span></div>
+                <div className="fe12-outlook"><p className="fe12-outlook-source">{loading || failed ? 'Unavailable' : props.study ? summary.source : 'Demo sensor state'}</p><strong className="weather-layer-result">{loading ? 'Loading…' : failed ? 'Unavailable' : props.study ? summary.label : weatherLabel(weather)}</strong>
+                <p className="fe12-outlook-capture">{!loading && !failed && props.study && summary.at !== null ? 'Outlook captured '+stamp(summary.at) : 'Outlook capture unavailable'}</p></div>
+                <div className="weather-main"><div><strong>{loading || failed ? '—' : hasWeather ? latest!.temperature!.toFixed(1) : '—'}<span>°C</span></strong><p>Air temperature</p></div></div>
+                <div className="weather-details"><div><Droplets size={15}/><span>Humidity</span><strong>{!loading && !failed && latest?.humidity != null ? `${latest.humidity.toFixed(1)} %` : 'Unavailable'}</strong></div><div><Gauge size={15}/><span>Atmospheric pressure</span><strong>{!loading && !failed && latest?.pressure != null ? `${latest.pressure.toFixed(1)} hPa` : 'Unavailable'}</strong></div></div>
+                <p className="weather-note">{!loading && !failed && latest ? 'Sensors captured '+stamp(latest.timestamp) : 'Sensor capture unavailable'} · Historical, not official forecast.</p><a className="panel-link" href={sectionPath('weather', !props.study)} onClick={props.onViewWeather}>View weather details <ArrowRight size={15}/></a>
             </section>}
             {overview && <OverviewSos {...props} />}
-            {(overview || section === 'weather') && <WeatherLayers rows={props.study?.observations} nodeId={selectedId} now={now} phase={props.studyPhase} compact={overview} />}
+            {section === 'weather' && <WeatherLayers rows={props.study?.observations} nodeId={selectedId} now={now} phase={props.studyPhase} compact={overview} />}
             {section === 'sos' && <EmergencyHistory rows={props.study?.records} samples={sosEvents} devices={devices} now={now} phase={props.studyPhase} views={props.views} />}
         </div>}
         {(overview || section === 'vessels') && <section className="panel vessel-detail-strip" aria-label="Selected vessel details"><div><Anchor size={18} /><span>Selected vessel<strong>{loading ? 'Loading…' : failed ? 'Unavailable' : vessel?.name ?? '—'}</strong></span></div><div><MapPin size={17} /><span>Shore distance at last fix<strong title={position ? `${ageLabel(position.timestamp, now)} · ${dateTime(position.timestamp)} PHT` : undefined}>{loading ? 'Loading…' : distanceText(shoreDistance)}</strong></span></div><div><BatteryMedium size={18} /><span>{props.study ? 'Battery sample · recorded estimate' : 'Battery sample'}<strong title={props.study && battery?.captureAt != null ? stamp(battery.captureAt) : undefined}>{loading ? 'Loading…' : failed ? 'Unavailable' : props.study ? batteryLabel(battery) : latest?.battery != null ? `${latest.battery} %` : 'Unavailable'}</strong>{props.study && !loading && !failed && <small>{batteryAge(battery, now)}</small>}</span></div></section>}

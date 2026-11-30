@@ -16,12 +16,13 @@ export type ViewSnapshot = { status: 'ready'; rows: Record<ViewName, ViewRow[]> 
 export const NO_VIEWS: ViewSnapshot = { status: 'not-configured' };
 export class ViewAccessError extends Error { }
 // Read only the existing security-invoker views. Never use a service key.
-export async function readRelationalViews(client: SupabaseClient): Promise<ViewSnapshot> {
+export async function readRelationalViews(client: SupabaseClient, cutoff?: string): Promise<ViewSnapshot> {
     const results = await Promise.all((Object.keys(fields) as ViewName[]).map(async name => {
         try {
             const rows: ViewRow[] = [];
             for (let offset = 0; offset <= 10000; offset += 500) {
-                const q = client.from(name).select(fields[name]);
+                const query = client.from(name).select(fields[name]);
+                const q = cutoff && name !== 'sos_events' ? query.lte('synced_at', cutoff) : query;
                 const ordered = name === 'sos_events' ? q.order('origin_node_id').order('event_id') : q.order('recorder_node_id').order('record_id');
                 const { data, error, status } = await ordered.range(offset, offset + 499);
                 if (isAccessFailure(status, error?.code)) return { name, access: false, rows: null };

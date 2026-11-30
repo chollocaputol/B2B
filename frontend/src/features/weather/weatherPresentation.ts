@@ -23,10 +23,10 @@ export function microStateLabel(micro: MicroObservation | null): string {
     if (micro.state === 'WARMUP') return 'Warm-up';
     if (micro.state === 'INVALID') return 'Invalid state';
     if (micro.state === 'NO_PATTERN') return 'No pattern recorded';
-    return micro.state;
+    return ({ CANDIDATE: 'Developing conditions', EXPERIMENTAL_RISK_WATCH: 'Risk watch' } as Record<string,string>)[micro.state] ?? 'Unrecognized recorded state';
 }
 // Only show a pattern as a result when the recorded inputs and state support it.
 export function microPatternLabel(micro: MicroObservation | null): string {
     if (!micro || !micro.inputValid || micro.state === 'WARMUP' || micro.state === 'INVALID') return 'Unavailable';
-    return micro.pattern === 'NONE' ? 'None recorded' : micro.pattern;
+    return ({ NONE: 'None recorded', RISE_COOL_MOIST: 'Rising pressure, cooling and moistening', FALL_COOL_MOIST: 'Falling pressure, cooling and moistening' } as Record<string,string>)[micro.pattern] ?? 'Unrecognized recorded pattern';
 }

@@ -56,9 +56,13 @@ export default function StudyAccess() {
             const { data: user, error: authError } = await c.auth.getUser();
             if (authError || user.user?.app_metadata.thesis_study_reviewer !== true || user.user.app_metadata.thesis_study_device === true) throw Error('Operator authorization required');
             verified = true;
+            const cutoffResult = await c.from('study_sf_records').select('synced_at').order('synced_at', { ascending: false }).limit(1);
+            if (isAccessFailure(cutoffResult.status, cutoffResult.error?.code)) { verified = false; throw Error('Operator access could not be verified.'); }
+            if (cutoffResult.error || !cutoffResult.data) throw Error('Study watermark read failed');
+            const cutoff = cutoffResult.data[0]?.synced_at as string | undefined;
             const out: Row[] = [];
             for (let start = 0; start <= 10000; start += 500) {
-                const { data, error, status: readStatus } = await c.from('study_sf_records').select('recorder_node_id,record_id,record_json,synced_at').order('recorder_node_id').order('record_id').range(start, start + 499);
+                const { data, error, status: readStatus } = await c.from('study_sf_records').select('recorder_node_id,record_id,record_json,synced_at').lte('synced_at', cutoff ?? '1970-01-01T00:00:00Z').order('recorder_node_id').order('record_id').range(start, start + 499);
                 if (isAccessFailure(readStatus, error?.code)) { verified = false; throw Error('Operator access could not be verified.'); }
                 if (error || !data) throw Error('Study read failed');
                 out.push(...(data as Row[]));
@@ -79,7 +83,7 @@ export default function StudyAccess() {
                         setRegistry(registryComplete ? { rows: entries, status: 'ready' } : { rows: [], status: 'unavailable' });
                     }
                     if (mode === 'hosted') {
-                        try { setViews(await readRelationalViews(c)); }
+                        try { setViews(await readRelationalViews(c, cutoff ?? '1970-01-01T00:00:00Z')); }
                         catch (e) { if (e instanceof ViewAccessError) { verified = false; throw e; } setViews({ status: 'unavailable' }); }
                     }
                     setRows(view.records); setExcluded(view.excluded); setSigned(true); route(action === 'refresh' ? operatorDestination(location.pathname, location.hash) : requested.current);

@@ -15,12 +15,13 @@ export interface Reading {
     weatherState: number;
 }
 export interface SosEvent { deviceId: string; timestamp: number; latitude: number; longitude: number }
-export type Metric = 'temperature' | 'humidity' | 'pressure' | 'signal';
-export const metricKeys: Metric[] = ['temperature', 'humidity', 'pressure', 'signal'];
+export type Metric = 'temperature' | 'humidity' | 'pressure' | 'pressureTrend' | 'signal';
+export const metricKeys: Metric[] = ['temperature', 'humidity', 'pressure', 'pressureTrend', 'signal'];
 export const metrics: Record<Metric, { label: string; unit: string; color: string }> = {
     temperature: { label: 'Temperature', unit: '°C', color: '#198b80' },
-    humidity: { label: 'Humidity', unit: '%', color: '#568bd4' },
-    pressure: { label: 'Air pressure', unit: 'hPa', color: '#b18b4b' },
+    humidity: { label: 'Relative humidity', unit: '%', color: '#568bd4' },
+    pressure: { label: 'Atmospheric pressure', unit: 'hPa', color: '#b18b4b' },
+    pressureTrend: { label: 'Macro pressure change', unit: 'hPa', color: '#477d96' },
     signal: { label: 'LoRa RSSI', unit: 'dBm', color: '#9b7ac7' },
 };
 export function filterReadings(readings: Reading[], deviceId: string, hours: number, now: number): Reading[] {

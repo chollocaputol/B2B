@@ -5,7 +5,7 @@ import type { Row } from '../../lib/studySf.ts';
 import { indexViews, matchedProjection, matchedEvent, timeValue, NO_VIEWS, type ViewSnapshot } from '../../lib/relationalViews.ts';
 export type Kind = Row['record_json']['kind'];
 export type LogEntry = { key: string; node: string; vessel: string; registration: string; kind: Kind; capture: number | null; receipt: number | null; description: string; source: string; raw?: Row; projected: boolean };
-const phTime = new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const phTime = new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 export const fullTime = (t: number | null) => t === null ? 'Unknown' : phTime.format(t);
 const day = (t: number | null) => t === null ? '' : new Date(t + 8 * 3600000).toISOString().slice(0, 10);
 const label = (devices: Device[], id: string) => { const d = devices.find(v => v.id === id); return d?.registeredName ? `${d.name} · ${d.registeredName}` : d?.name ?? `Vessel ${id}`; };

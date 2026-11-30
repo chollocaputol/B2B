@@ -1,9 +1,10 @@
 import { latestTimed, type Row } from '../../lib/studySf.ts';
 import { ageLabel, dateTime, weatherLabel } from '../../lib/data.ts';
+import { zDescription } from '../../lib/fe12.ts';
 
 export const batteryPercent = (x: unknown): number | null => typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 100 ? x : null;
 export type RecordedBattery = { value: number | null; captureAt: number | null; receiptAt: number | null };
-export type MacroObservation = { inputValid: boolean; historyCount: number; state: number; index: number | null };
+export type MacroObservation = { inputValid: boolean; historyCount: number; state: number; index: number | null; trend: number | null };
 export type RecordedMacro = { macro: MacroObservation | null; captureAt: number | null; receiptAt: number | null };
 const integer = (x: unknown, min: number, max: number): x is number => typeof x === 'number' && Number.isInteger(x) && x >= min && x <= max;
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -44,7 +45,7 @@ export function macroObservation(p: Record<string, unknown>): MacroObservation |
     if (trend !== null && !(typeof trend === 'number' && Number.isFinite(trend) && trend >= -200 && trend <= 200)) return null;
     const ready = valid && count === 10 && state !== 0 && typeof trend === 'number';
     if (ready ? !integer(index, 0, 255) : index !== null) return null;
-    return { inputValid: valid, historyCount: count, state, index: index as number | null };
+    return { inputValid: valid, historyCount: count, state, index: index as number | null, trend: typeof trend === 'number' ? trend : null };
 }
 export function recordedMacro(rows: Row[] | undefined, node: string, now: number): RecordedMacro {
     const row = latestTimed(eligibleRows(rows, node, now, 'weather').filter(r => macroCandidate(r.record_json.payload)));
@@ -55,7 +56,7 @@ export function macroResultLabel(m: MacroObservation | null): string {
     if (!m.inputValid) return 'Invalid input';
     if (m.historyCount < 10 || m.state === 0) return 'Calibrating';
     if (m.index === null) return 'Trend unavailable';
-    return m.index >= 1 && m.index <= 32 ? 'Result recorded' : 'Unsupported index';
+    return zDescription(m.index) ?? 'Unsupported index';
 }
 export function macroIndexLabel(m: MacroObservation | null): string {
     if (m?.index == null) return 'Unavailable';

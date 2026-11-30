@@ -164,3 +164,42 @@
 .trends .range-switch{flex-shrink:0;max-width:100%}
 @media(max-width:1200px){.weather-measurements .weather-measurement-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:390px){.weather-measurements .weather-measurement-grid{grid-template-columns:minmax(0,1fr)}}
+
+/* FE12 local presentation refinement */
+.fe12-range{display:flex;gap:12px;flex-wrap:wrap;align-items:end}.fe12-range label,.fe12-size{display:flex;gap:6px;align-items:center;font-size:.83rem;flex-wrap:wrap}.fe12-range select,.fe12-range input,.fe12-size select{font:inherit;padding:7px 9px;border:1px solid #d8e3e2;border-radius:7px;background:#fff;color:#263943}.fe12-range-note,.fe12-chart-hover,.fe12-outlook-source{font-size:.83rem;color:#536e75;margin:8px 0}.fe12-sort{font:inherit;color:inherit;font-weight:inherit;display:inline-flex;align-items:center;gap:5px;text-align:left;background:none;border:0;cursor:pointer;padding:0}.fe12-sort:focus-visible{outline:2px solid #198b80;outline-offset:3px}.fe12-size{margin:12px 0}.vessel-marker.is-selected .boat-pin{outline:3px solid #fff;box-shadow:0 0 0 5px #198b80}.record-table-scroll{max-height:70vh;overflow:auto}.record-table thead th{position:sticky;top:0;background:#f6f9f9;z-index:1}@media(max-width:640px){.fe12-range{width:100%}.fe12-range label{width:100%}.fe12-range select{max-width:100%}.fe12-sort{min-height:32px}}
+
+/* FE12 interactive chart inspection; scoped to the trend component. */
+.fe12-plot-area{position:relative;min-width:0}.fe12-plot-area .trend-chart{display:block;cursor:crosshair;touch-action:pan-y}.fe12-plot-area .trend-chart:focus-visible{outline:2px solid #198b80;outline-offset:3px;border-radius:4px}.fe12-chart-tooltip{position:absolute;top:6px;width:min(220px,88%);box-sizing:border-box;z-index:3;pointer-events:none;background:#fff;border:1px solid #d8e3e2;border-radius:8px;box-shadow:0 4px 14px #203d4a20;padding:10px 12px;display:grid;gap:5px;font-size:11px;color:#536e75;line-height:1.4}.fe12-chart-tooltip strong{display:flex;align-items:center;gap:6px;font-size:12px;color:#263943;font-weight:650}.fe12-chart-tooltip i{width:8px;height:8px;border-radius:50%;flex:none}.fe12-chart-tooltip small{font-size:10px}.fe12-chart-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.fe12-inspect-chart .fe12-chart-hover{margin:6px 0 0;font-size:11px}@media(max-width:640px){.fe12-chart-tooltip{padding:6px 8px;top:0;font-size:10px}.fe12-chart-tooltip strong{font-size:11px}}
+
+/* FE12R1: align new controls with the existing dashboard spacing. */
+.weather-panel .fe12-outlook{margin:12px 18px 0;padding:0 0 12px;border-bottom:1px solid #e3eee8;display:grid;gap:5px}
+.weather-panel .fe12-outlook-source{margin:0;color:#536e75;font-size:11px;line-height:1.45}
+.weather-panel .fe12-outlook .weather-layer-result{margin:0;line-height:1.35;font-size:19px;overflow-wrap:anywhere}
+.weather-panel .fe12-outlook-capture{margin:0;color:#607681;font-size:10px;line-height:1.5}
+.weather-panel .weather-main{padding-top:14px;padding-bottom:12px}
+.weather-panel .weather-note{margin:0;padding-top:8px;padding-bottom:12px}
+.weather-panel>.panel-link{margin:0 18px 14px}
+.table-footer{gap:12px;flex-wrap:wrap;align-items:center}
+.fe12-footer-controls{display:flex;align-items:center;justify-content:flex-end;gap:14px;flex-wrap:wrap;margin-left:auto}
+.fe12-footer-controls .fe12-size{margin:0;white-space:nowrap}
+.package-b-records .record-data-row td{height:auto;padding-top:10px;padding-bottom:10px;vertical-align:middle}
+.package-b-records .record-table thead th{position:sticky;top:0;z-index:2}
+@media(max-width:640px){.weather-panel .fe12-outlook{margin-left:15px;margin-right:15px}.weather-panel>.panel-link{margin-left:15px;margin-right:15px}.fe12-footer-controls{width:100%;margin-left:0;justify-content:space-between;gap:8px}.fe12-footer-controls .fe12-size{font-size:12px}.table-footer{align-items:flex-start}}
+
+/* FE12 final alignment: one shared inset for chart labels and controls. */
+.trends{--fe12-trend-inset:21px;min-width:0}
+.trends .panel-heading{padding-inline:var(--fe12-trend-inset);flex-wrap:wrap}
+.trends .fe12-range{min-width:0;max-width:100%}
+.trends>.fe12-range{width:auto;margin:12px var(--fe12-trend-inset) 0}
+.trends .fe12-range label{min-width:0;max-width:100%;align-items:center}
+.trends .fe12-range select,.trends .fe12-range input{min-width:0;max-width:100%;box-sizing:border-box}
+.trends .fe12-range-note{display:grid;gap:3px;margin:10px var(--fe12-trend-inset) 0;font-size:12px;line-height:1.5;color:#536e75;overflow-wrap:anywhere}
+.trends .fe12-range-context{font-size:11px;color:#596b79}
+.trends .metric-tabs{margin:15px var(--fe12-trend-inset) 12px;gap:6px;flex-wrap:wrap}
+.trends .chart-unit{margin-inline:var(--fe12-trend-inset)}
+.trends .fe12-inspect-chart{padding-inline:4px 14px;min-width:0}
+.trends .fe12-inspect-chart .fe12-chart-hover{margin:6px calc(var(--fe12-trend-inset) - 14px) 0 calc(var(--fe12-trend-inset) - 4px);font-size:11px;line-height:1.5;color:#596b79}
+.trends .chart-footer{padding-inline:var(--fe12-trend-inset);flex-wrap:wrap}
+@media(max-width:1200px){.trends{--fe12-trend-inset:16px}}
+@media(max-width:760px){.trends{--fe12-trend-inset:17px}}
+@media(max-width:640px){.trends .panel-heading .fe12-range{width:100%}.trends .fe12-range label{flex-wrap:wrap}.trends .metric-tabs{gap:4px}}

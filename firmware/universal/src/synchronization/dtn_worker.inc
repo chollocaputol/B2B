@@ -62,6 +62,8 @@ std::atomic<bool> studyStorageReady{false};
 // The worker is the sole authority to mark Ready after unmount.
 std::atomic<Btn2::State> studyShutdown{Btn2::State::Running};
 std::atomic<bool> studyWorkerDead{false};
+// Set only by the sole worker after a clean pre-mount timeout and bus release.
+std::atomic<bool> studyStartupUnavailableClean{false};
 bool shutdownRequested(){return studyShutdown.load()==Btn2::State::Requested;}
 bool captureOpen(){return Btn2::admission(studyShutdown.load());}
 #if THESIS_STUDY_SF_CLOUD == 1
@@ -181,7 +183,22 @@ void studyWorker(void* opaque){
 #else
  const bool reclaimAcknowledged=false;
 #endif
- if(!mount.mount()||!journal.begin(mount.root(),studyNode,studyBoot,reclaimAcknowledged)){Serial.println("[STUDY-SF] STORAGE_START_FAILED; no durability claim");vTaskDelete(nullptr);return;}
+ if(!mount.mount()){
+   bool released=false;
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1 && THESIS_STUDY_SF_CLOUD != 1
+   released=mount.releaseTimedOutMount();
+#endif
+   studyWorkerDead.store(true);
+   Serial.printf("[STUDY-SF] STORAGE_START_FAILED; cleanUnavailable=%u; no durability claim\n",unsigned(released));
+   // Publish only after cleanup; no further storage calls on this path.
+   studyStartupUnavailableClean.store(released);
+   vTaskDelete(nullptr);return;
+ }
+ if(!journal.begin(mount.root(),studyNode,studyBoot,reclaimAcknowledged)){
+   studyWorkerDead.store(true);
+   Serial.println("[STUDY-SF] STORAGE_START_FAILED journal; no durability claim");
+   vTaskDelete(nullptr);return;
+ }
  studyStorageReady.store(true);
 #if THESIS_STUDY_SF_OFFLINE_V003 == 1 || (THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1 && THESIS_STUDY_SF_CLOUD != 1)
  Serial.printf("[STUDY-SF] OFFLINE_READY node=%lu path=/sd/study_sf/v%04lu/%s.jsonl; WIFI=DISABLED\n",(unsigned long)studyNode,(unsigned long)studyNode,studyBoot);
@@ -294,7 +311,7 @@ if(journal.confirm(status,reply.body)){Serial.println("[STUDY-SF] BATCH_CONFIRME
   vTaskDelay(pdMS_TO_TICKS(20));
  }
 }
-bool enqueue(const StudySF::Record& r,bool valid){if(!captureOpen())return false;if(!valid||!studyQueue||xQueueSend(studyQueue,&r,0)!=pdTRUE){Serial.println("[STUDY-SF] CAPTURE_NOT_QUEUED; trial loss");return false;}return true;}
+bool enqueue(const StudySF::Record& r,bool valid){if(!captureOpen())return false;if(studyStartupUnavailableClean.load()){Serial.println("[STUDY-SF] CAPTURE_NOT_QUEUED storage unavailable; no durability claim");return false;}if(!valid||!studyQueue||xQueueSend(studyQueue,&r,0)!=pdTRUE){Serial.println("[STUDY-SF] CAPTURE_NOT_QUEUED; trial loss");return false;}return true;}
 } // namespace
 // Keep the positive worker compiled and linked, but provide no runtime grant.
 extern "C" {extern void (*const thesis_study_sf_link_anchor)(void*) __attribute__((used))=studyWorker;}
@@ -314,7 +331,22 @@ bool thesisStudySfRequestShutdown(){
 #if THESIS_STUDY_SF_UNIVERSAL_OFFLINE != 1
  return false;
 #else
- if(!studyStorageReady.load()||!studyQueue||!researchQueue||!exportQueue)return false;
+ if(!studyQueue||!researchQueue||!exportQueue)return false;
+#if THESIS_STUDY_SF_CLOUD != 1
+ // No worker I/O can follow the published clean-startup-failure witness.
+ // Never use !storageReady alone: it also means mounting or failed writes.
+ if(studyStartupUnavailableClean.load() && studyWorkerDead.load() && !studyStorageReady.load()){
+   if(uxQueueMessagesWaiting(studyQueue)||uxQueueMessagesWaiting(researchQueue)||uxQueueMessagesWaiting(exportQueue)){
+     Serial.println("[BTN2] SLEEP_BLOCKED unavailable storage with pending RAM records; retained until reboot");return false;
+   }
+   Btn2::State expected=Btn2::State::Running;
+   if(!studyShutdown.compare_exchange_strong(expected,Btn2::State::Requested))return false;
+   studyContinuous.store(false);
+   Serial.println("[BTN2] QUIESCE ready=1 startup storage unavailable; SPI3 released; no durability claim");
+   studyShutdown.store(Btn2::State::Ready);return true;
+ }
+#endif
+ if(!studyStorageReady.load())return false;
  Btn2::State expected=Btn2::State::Running;
  if(!studyShutdown.compare_exchange_strong(expected,Btn2::State::Requested))return false;
  if(studyWorkerDead.load()){studyShutdown.store(Btn2::State::Failed);return false;}

@@ -20,7 +20,7 @@ export function projectStudy(rows: Row[]) {
 export function latestTimed(rows: Row[]): Row | null {
     const timed = rows.filter(r => r.record_json.captured_at !== null && Number.isFinite(Date.parse(r.record_json.captured_at)));
     if (!timed.length) return null;
-    const max = Math.max(...timed.map(r => Date.parse(r.record_json.captured_at!)));
+    const max = timed.reduce((max,r)=>Math.max(max,Date.parse(r.record_json.captured_at!)),-Infinity);
     const ties = timed.filter(r => Date.parse(r.record_json.captured_at!) === max);
     // In one boot, counter order is known; across boots a tied timestamp is ambiguous.
     const boot = new Set(ties.map(r => r.record_id.split(':')[0]));

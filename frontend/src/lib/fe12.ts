@@ -17,13 +17,13 @@ export function zDescription(z: number | null | undefined): string | null {
 export function zBranch(z: number | null | undefined): string | null {
   return zDescription(z) ? z! <= 9 ? 'Pressure falling' : z! <= 19 ? 'Pressure steady' : 'Pressure rising' : null;
 }
-export type HistoryRange = '24' | '168' | 'all' | 'custom' | 'wall24';
+export type HistoryRange = '24' | '168' | 'all' | 'custom' | 'wall24' | 'wall168';
 export function historyWindow<T extends {deviceId: string; timestamp: number}>(rows: T[], node: string, range: HistoryRange, now: number, from = '', through = '') {
   const eligible = rows.filter(r => r.deviceId === node && Number.isFinite(r.timestamp) && r.timestamp <= now).sort((a,b) => a.timestamp-b.timestamp);
   const latest = eligible.at(-1)?.timestamp ?? null;
   const first = eligible[0]?.timestamp ?? null;
   const date = (x: string) => /^\d{4}-\d{2}-\d{2}$/.test(x) ? Date.parse(x+'T00:00:00+08:00') : NaN;
-  let end = range === 'wall24' ? now : latest, start = end === null ? null : end - (range === '168' ? 168 : 24)*3600000;
+  let end = range === 'wall24' || range === 'wall168' ? now : latest, start = end === null ? null : end - (range === '168' || range === 'wall168' ? 168 : 24)*3600000;
   if (range === 'all') start = first;
   if (range === 'custom') { start = from ? date(from) : first; end = through ? date(through)+86400000-1 : latest; }
   const valid = start !== null && end !== null && Number.isFinite(start) && Number.isFinite(end) && start <= end;

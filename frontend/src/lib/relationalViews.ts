@@ -12,7 +12,7 @@ const fields = {
     sos_events: 'origin_node_id,event_id,sos_observation_count,cancel_observation_count,recording_node_count,first_known_sos_capture_at,first_known_cancel_capture_at,first_receipt_at,last_receipt_at'
 } as const;
 export type ViewName = keyof typeof fields;
-export type ViewSnapshot = { status: 'ready'; rows: Record<ViewName, ViewRow[]> } | { status: 'unavailable' | 'not-configured' };
+export type ViewSnapshot = { status: 'ready'; rows: Record<ViewName, ViewRow[]> } | { status: 'unavailable' | 'not-configured' | 'raw-monitoring' };
 export const NO_VIEWS: ViewSnapshot = { status: 'not-configured' };
 export class ViewAccessError extends Error { }
 // Read only the existing security-invoker views. Never use a service key.
@@ -37,6 +37,14 @@ export async function readRelationalViews(client: SupabaseClient, cutoff?: strin
     if (results.some(r => !r.access)) throw new ViewAccessError('Operator relational view access could not be verified.');
     if (results.some(r => !r.rows)) return { status: 'unavailable' };
     return { status: 'ready', rows: Object.fromEntries(results.map(r => [r.name, r.rows])) as Record<ViewName, ViewRow[]> };
+}
+// Keep the hosted operator view-access check without repeatedly transferring projections.
+export async function verifyRelationalViewAccess(client: SupabaseClient): Promise<void> {
+    for (const name of Object.keys(fields) as ViewName[]) {
+        const { error, status } = await client.from(name).select(fields[name]).limit(0);
+        if (isAccessFailure(status, error?.code)) throw new ViewAccessError('Operator relational view access could not be verified.');
+        if (error) throw Error('Relational access probe failed');
+    }
 }
 export const timeValue = (x: unknown): number | null => typeof x === 'string' && Number.isFinite(Date.parse(x)) ? Date.parse(x) : null;
 const sameTime = (a: unknown, b: unknown) => a == null && b == null || timeValue(a) !== null && timeValue(a) === timeValue(b);

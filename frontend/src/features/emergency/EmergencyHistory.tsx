@@ -24,6 +24,6 @@ export default function EmergencyHistory({ rows, samples, devices, now, phase = 
         </table></div>
         <TablePagination onSize={n=>{setSize(n);setPage(0)}} size={size} page={current} count={matched.length} onPage={setPage} disabled={pending} />
         <p className="log-help">Only a matching recorded cancellation clears attention. No time-based expiry. Cancellation does not establish rescue completion. No rescue request is sent.</p>
-        {hosted && views.status === 'unavailable' && !pending && <p className="log-help">Relational projections unavailable; events are grouped from authorized raw records.</p>}
+        {hosted && (views.status === 'unavailable' || views.status === 'raw-monitoring') && !pending && <p className="log-help">Events are grouped from authorized raw records; emergency history is independent of the routine monitoring window.</p>}
     </section>;
 }

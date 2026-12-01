@@ -11,7 +11,7 @@ export default function TrendChart({ readings, metric, synchronized = false }: {
     const values = readings.filter((_, i) => valid[i]).map(r => r[metric]!);
     if (!values.length) return <div className="chart-empty"><strong>No {config.label.toLowerCase()} readings available</strong><span>This vessel has no valid samples for this metric in the selected range.</span></div>;
     const pad = metric === 'pressureTrend' ? 0.2 : metric === 'pressure' ? 0.3 : 1;
-    const min = Math.min(...values) - pad, max = Math.max(...values) + pad;
+    const min = values.reduce((a,b)=>Math.min(a,b),Infinity) - pad, max = values.reduce((a,b)=>Math.max(a,b),-Infinity) + pad;
     const start = readings[0].timestamp, end = readings[readings.length - 1].timestamp;
     const x = (i: number) => 52 + (synchronized ? (readings[i].timestamp - start) / Math.max(1, end - start) : i / Math.max(1, readings.length - 1)) * 826;
     const xs = readings.map((_, i) => x(i));
@@ -47,7 +47,7 @@ export default function TrendChart({ readings, metric, synchronized = false }: {
     const active = hover !== null && valid[hover] ? hover : null;
     const sample = active === null ? null : readings[active];
     return <div className="chart-wrap fe12-inspect-chart"><div className="fe12-plot-area"><svg className="trend-chart" viewBox="0 0 910 258" role="img" tabIndex={0} aria-label={`${config.label} history. Use arrow keys to inspect recorded samples, Escape to clear.`} aria-describedby="trend-description" onPointerMove={e => { if (e.pointerType !== 'touch') pointer(e); }} onPointerDown={pointer} onPointerLeave={e => { if (e.pointerType !== 'touch') setHover(null); }} onKeyDown={keyboard} onBlur={() => setHover(null)}>
-        <desc id="trend-description">{values.length} valid sample readings. Minimum {Math.min(...values)} {config.unit}, maximum {Math.max(...values)} {config.unit}. Missing readings create gaps. No interpolated readings are shown.</desc>
+        <desc id="trend-description">{values.length} valid sample readings. Minimum {values.reduce((a,b)=>Math.min(a,b),Infinity)} {config.unit}, maximum {values.reduce((a,b)=>Math.max(a,b),-Infinity)} {config.unit}. Missing readings create gaps. No interpolated readings are shown.</desc>
         <defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={config.color} stopOpacity="0.16"/><stop offset="100%" stopColor={config.color} stopOpacity="0.01"/></linearGradient></defs>
         {[0,1,2,3,4].map(i => { const value = min + (max-min)*i/4; return <g key={i}><line x1="52" x2="878" y1={y(value)} y2={y(value)} stroke="#edf0f2" strokeDasharray="4 5"/><text className="y-axis-label" x="40" y={y(value)+4} textAnchor="end">{value.toFixed(precision)}</text></g>; })}
         {segments.map((points,i) => <g key={i}><path d={`M ${points.join(' L ')} L ${points.at(-1)!.split(',')[0]},210 L ${points[0].split(',')[0]},210 Z`} fill="url(#chart-fill)"/><polyline points={points.join(' ')} fill="none" stroke={config.color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>{points.length===1 && <circle cx={points[0].split(',')[0]} cy={points[0].split(',')[1]} r="3" fill={config.color}/>}</g>)}

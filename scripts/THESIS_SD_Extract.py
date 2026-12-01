@@ -1,5 +1,6 @@
-"""THESIS research SD extractor: choose type and numbered/legacy file; verified read-only retrieval."""
+"""THESIS research SD extractor: choose type and numbered/legacy file; REC2: bounded read retries and resumable independent verification."""
 import argparse, csv, hashlib, io, json, re, tempfile, time, zlib
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 UUID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
@@ -11,9 +12,14 @@ PHT=timezone(timedelta(hours=8))
 def require(ok,msg):
     if not ok: raise RuntimeError(msg)
 BUSY='[REX] BUSY RECORDING_OR_SHORE'
+CHUNK=192
+READ_TIMEOUT=15.0
+LATE_GRACE=2.0
+MAX_ATTEMPTS=4
 class Connection:
     def __init__(self,port,log,node):
         self.port=port;self.log=log;self.node=node;self.buffer=bytearray();self.ready=False
+        self.retried={};self.retries=0;self.duplicates=0
     def note(self,line):
         self.log.write(line+'\n');self.log.flush()
         print(line,flush=True)
@@ -37,8 +43,35 @@ class Connection:
             line=self.read()
             require(not (line and line.startswith('[REX] ')),'Unexpected stale export reply; stop')
     def request(self,cmd):
+        fields=cmd.split()
+        if len(fields)==5 and fields[:2]==['SD','R']:
+            stream,token,off=fields[2:]
+            require(stream in FOLDERS and valid_token(token) and off.isascii() and off.isdecimal() and 0<=int(off)<=64000000,'Invalid read request')
+            key=('[REX]','DATA',str(self.node),stream,token,off)
+            require(key not in self.retried,'Previously retried offset repeated in same pass')
+            raw=(cmd+'\n').encode('ascii')
+            for attempt in range(1,MAX_ATTEMPTS+1):
+                self.log.write(f'REQUEST {cmd} attempt={attempt}\n');self.log.flush()
+                require(self.port.write(raw)==len(raw),'Short serial write');self.port.flush()
+                for seconds in (READ_TIMEOUT,LATE_GRACE):
+                    deadline=time.monotonic()+seconds
+                    while time.monotonic()<deadline:
+                        line=self.read()
+                        if not line or not line.startswith('[REX] '):continue
+                        got=tuple(line.split()[:6])
+                        if got!=key and got in self.retried:
+                            require(line==self.retried[got],'Conflicting delayed DATA reply')
+                            self.duplicates+=1;self.note('Ignored identical delayed DATA at '+got[5]);continue
+                        if attempt>1 and got==key:self.retried[key]=line
+                        return line
+                require(not self.buffer,'Incomplete serial line after timeout; checkpoint retained')
+                if attempt<MAX_ATTEMPTS:
+                    self.retries+=1;self.note(f'RETRY: no reply at offset {int(off):,}; resending identical read ({attempt+1}/{MAX_ATTEMPTS})')
+            raise RuntimeError(f'No export reply for {cmd} after {MAX_ATTEMPTS} attempts; checkpoint retained')
+        return self.request_once(cmd)
+    def request_once(self,cmd):
         self.log.write('REQUEST '+cmd+'\n');self.log.flush()
-        self.port.write((cmd+'\n').encode('ascii'));self.port.flush();deadline=time.monotonic()+15
+        raw=(cmd+'\n').encode('ascii');require(self.port.write(raw)==len(raw),'Short serial write');self.port.flush();deadline=time.monotonic()+READ_TIMEOUT
         while time.monotonic()<deadline:
             line=self.read()
             if line and line.startswith('[REX] '):return line
@@ -63,17 +96,14 @@ def files(port,node,stream):
         if row[1]=='END' and len(row)==5:return names
         require(len(row)==6 and row[1]=='LIST' and valid_token(row[5]) and row[5] not in names,'Invalid/duplicate list reply');names.append(row[5])
     raise RuntimeError('Directory exceeds export list bound')
-def fetch(port,node,stream,boot,output=None):
-    off=0;total=None;h=hashlib.sha256()
-    while True:
-        row=command(port,f'SD R {stream} {boot} {off}')
-        require(len(row)==10 and row[:6]==['[REX]','DATA',str(node),stream,boot,str(off)],'Chunk identity mismatch')
-        size,n=int(row[6]),int(row[7]);require(0<=size<=64000000 and (total is None or total==size) and n==min(192,size-off) and n>=0,'Invalid or changing file extent');total=size
-        b=b'' if row[9]=='-' else bytes.fromhex(row[9]);require(len(b)==n and zlib.crc32(b)==int(row[8],16),'Chunk CRC mismatch')
-        h.update(b)
-        if output is not None:output.write(b)
-        off+=n
-        if off==total:return total,h.hexdigest()
+def chunk(conn,node,stream,token,off,total=None):
+    row=command(conn,f'SD R {stream} {token} {off}')
+    require(len(row)==10 and row[:6]==['[REX]','DATA',str(node),stream,token,str(off)],'Chunk identity mismatch')
+    size,n=int(row[6]),int(row[7])
+    require(0<=size<=64000000 and (total is None or total==size) and 0<=off<=size and n==min(CHUNK,size-off),'Invalid or changing file extent')
+    b=b'' if row[9]=='-' else bytes.fromhex(row[9])
+    require(len(b)==n and zlib.crc32(b)==int(row[8],16),'Chunk CRC mismatch')
+    return size,b
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00','Z')
 
@@ -135,54 +165,135 @@ def choose_files(entries,node,stream):
         if choice.isascii() and choice.isdecimal() and len(choice)<=6 and 1<=int(choice)<=len(entries):return [entries[int(choice)-1]]
         print('Choose a listed number, A or 0.')
 
-def save_manifest(out,report):
-    # Write after each verified file so a later timeout cannot erase earlier verification evidence.
-    dest=out/'EXPORT_MANIFEST.json';tmp=out/'EXPORT_MANIFEST.json.tmp'
-    tmp.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');tmp.replace(dest)
+def atomic_json(path,data):
+    tmp=path.with_suffix(path.suffix+'.tmp')
+    tmp.write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8');tmp.replace(path)
 
-def save_selected(conn,node,stream,token,out):
-    d=out/FOLDERS[stream]/f'v{node:04d}';d.mkdir(parents=True,exist_ok=True)
-    dest=d/(token+'.csv');part=dest.with_suffix('.csv.partial')
-    with part.open('xb') as f: size,sha=fetch(conn,node,stream,token,f)
-    require(fetch(conn,node,stream,token)==(size,sha),'Independent SD read mismatch; partial retained')
-    with part.open('rb') as f:
-        h=hashlib.sha256()
+def digest(path):
+    h=hashlib.sha256()
+    with path.open('rb') as f:
         for b in iter(lambda:f.read(65536),b''):h.update(b)
-        require(h.hexdigest()==sha,'Local file checksum mismatch; partial retained')
-        meta=csv_metadata(f,node,token,stream)
-    part.rename(dest)
-    return dict(path=dest.relative_to(out).as_posix(),recording_number=int(token) if NUMBER.fullmatch(token) else None,bytes=size,sha256=sha,**meta,exported_at_utc=utc_now(),verification='two independent SD reads plus local SHA-256')
+    return h.hexdigest()
+
+def load_json(path):return json.loads(path.read_text(encoding='utf-8'))
+
+@contextmanager
+def session(port,node,out):
+    import serial
+    s=serial.Serial(port=None,baudrate=115200,timeout=.5,write_timeout=2)
+    try:
+        s.dtr=False;s.rts=False;s.port=port;s.open()
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',prefix='USB_',suffix='.log',dir=out,delete=False) as log:
+            conn=Connection(s,log,node)
+            conn.note('Fresh connection; observing for 35 seconds without requesting reset')
+            conn.wait(35);yield conn
+    finally:s.close()
+
+def paths(out,node,stream,token):
+    folder=out/FOLDERS[stream]/f'v{node:04d}';folder.mkdir(parents=True,exist_ok=True)
+    return folder/(token+'.csv'),folder/(token+'.csv.partial'),folder/(token+'.checkpoint.json')
+
+def validate_checkpoint(st,node,stream,token,part):
+    require(st.get('identity')==[node,stream,token],'Checkpoint identity mismatch')
+    total=st.get('total');require(type(total) is int and 0<total<=64000000,'Invalid checkpoint extent')
+    off=part.stat().st_size
+    require(0<=off<=total and (off==total or off%CHUNK==0),'Partial length invalid')
+    require(st.get('phase') in ('download','verify'),'Invalid checkpoint phase')
+    if st['phase']=='verify':
+        v=st.get('verified_bytes');require(type(v) is int and 0<=v<=total and (v==total or v%CHUNK==0),'Invalid verification offset')
+        require(off==total and digest(part)==st.get('sha256'),'Local file differs from verification checkpoint')
+    return total,off
+
+def download(conn,node,stream,token,part,checkpoint):
+    if checkpoint.exists():
+        st=load_json(checkpoint);require(part.is_file(),'Checkpoint has no partial file')
+        total,off=validate_checkpoint(st,node,stream,token,part)
+        require(st['phase']=='download','Not a download checkpoint')
+    else:
+        require(not part.exists(),'Unbound partial file; preserve and inspect')
+        total=None;off=0;st={'identity':[node,stream,token],'phase':'download'}
+    size,first=chunk(conn,node,stream,token,0,total)
+    require(size>0,'Empty CSV');total=size;st['total']=total
+    if off:
+        with part.open('rb') as f:require(f.read(len(first))==first,'Original SD first chunk differs')
+    else:
+        with part.open('xb') if not part.exists() else part.open('ab') as f:f.write(first)
+        off=len(first)
+    atomic_json(checkpoint,st)
+    print(f'Download resume: {off:,}/{total:,}',flush=True)
+    with part.open('ab') as f:
+        while off<total:
+            _,b=chunk(conn,node,stream,token,off,total);f.write(b);off+=len(b)
+            if off==total or off%(CHUNK*100)==0:print(f'Download {off:,}/{total:,}',flush=True)
+    st.update(phase='verify',sha256=digest(part),verified_bytes=0);atomic_json(checkpoint,st)
+
+def verify(conn,node,stream,token,part,checkpoint):
+    st=load_json(checkpoint);total,_=validate_checkpoint(st,node,stream,token,part)
+    require(st['phase']=='verify','Download is not complete')
+    v=st['verified_bytes'];print(f'Independent verification resume: {v:,}/{total:,}',flush=True)
+    # When resuming a later offset, reconfirm identity, extent and first bytes.
+    if v:
+        _,first=chunk(conn,node,stream,token,0,total)
+        with part.open('rb') as f:require(f.read(len(first))==first,'SD first chunk differs')
+    with part.open('rb') as f:
+        f.seek(v)
+        try:
+            while v<total:
+                _,b=chunk(conn,node,stream,token,v,total)
+                require(f.read(len(b))==b,f'SD verification mismatch at {v}')
+                v+=len(b)
+                if v==total or v%(CHUNK*100)==0:
+                    st['verified_bytes']=v;atomic_json(checkpoint,st);print(f'Verify {v:,}/{total:,}',flush=True)
+        finally:
+            require(digest(part)==st['sha256'],'Local file changed during verification')
+            st['verified_bytes']=v;atomic_json(checkpoint,st)
+    with part.open('rb') as f:meta=csv_metadata(f,node,token,stream)
+    return dict(recording_number=int(token) if NUMBER.fullmatch(token) else None,bytes=total,sha256=st['sha256'],**meta,exported_at_utc=utc_now(),verification='CRC-checked download and independent complete byte comparison across separate read-only sessions; CSV metadata validated')
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--port',required=True);p.add_argument('--node',required=True,type=int,choices=(2,3))
-    a=p.parse_args();print(f'=== THESIS SD EXTRACTOR | V{a.node:03d} | {a.port} ===');stream=choose_stream()
-    if stream is None: return
-    import serial
-    downloads=Path.home()/'Downloads';require(downloads.is_dir(),'Downloads directory not found')
-    out=Path(tempfile.mkdtemp(prefix=f"THESIS_REC1_EXPORT_V{a.node:03d}_{datetime.now(PHT):%Y%m%d_%H%M%S}_",dir=downloads))
+    p.add_argument('--port',required=True);p.add_argument('--node',required=True,type=int,choices=(2,3));p.add_argument('--resume',type=Path,help='REC2 output workspace to resume')
+    a=p.parse_args();print(f'=== THESIS SD EXTRACTOR REC2 | V{a.node:03d} | {a.port} ===')
+    if a.resume:
+        out=a.resume.resolve();plan=load_json(out/'EXPORT_PLAN.json');require(plan.get('version')==2 and plan.get('node')==a.node,'Wrong workspace or node')
+        stream=plan['stream'];selected=plan['selected']
+    else:
+        stream=choose_stream()
+        if stream is None:return
+        downloads=Path.home()/'Downloads';require(downloads.is_dir(),'Downloads directory not found')
+        out=Path(tempfile.mkdtemp(prefix=f'THESIS_REC2_EXPORT_V{a.node:03d}_',dir=downloads))
+        selected=None
     print('Local output:',out,flush=True)
-    report=[]
-    s=serial.Serial(port=None,baudrate=115200,timeout=0.5,write_timeout=2)
-    try:
-        s.dtr=False;s.rts=False;s.port=a.port;s.open()
-        with (out/'USB_DIAGNOSTIC.log').open('x',encoding='utf-8') as log:
-            conn=Connection(s,log,a.node)
-            conn.note('COM opened; observing startup for 35 seconds without reopening or resetting')
-            conn.wait(35)
-            entries=catalog(conn,a.node,stream)
-            selected=choose_files(entries,a.node,stream)
-            if not selected:
-                print('Cancelled; no recording file saved.');return
-            # Drain any queued serial diagnostics before a new request after interactive selection.
-            conn.wait(1)
-            for entry in selected:
-                print('Extracting',entry+'.csv',flush=True)
-                item=save_selected(conn,a.node,stream,entry,out);report.append(item);save_manifest(out,report)
-                print('VERIFIED',item['path'],item['sha256'],flush=True)
-    finally: s.close()
-    require(len(report)==len(selected),'Incomplete extraction')
-    print('USB EXPORT PASS: selected read-only files verified twice; no SD deletions',flush=True)
+    print('Original card mounted; SOS_ARMED; no active emergency, recording or shore sync; close other monitors. No firmware write or reset requested.')
+    require(input(f'Type V{a.node:03d} READ ONLY EXPORT to continue: ').strip()==f'V{a.node:03d} READ ONLY EXPORT','Cancelled')
+    if selected is None:
+        with session(a.port,a.node,out) as conn:
+            selected=choose_files(catalog(conn,a.node,stream),a.node,stream)
+        if not selected:return
+        atomic_json(out/'EXPORT_PLAN.json',dict(version=2,node=a.node,stream=stream,selected=selected))
+    require(stream in FOLDERS and isinstance(selected,list) and selected and len(set(selected))==len(selected) and all(isinstance(t,str) and valid_token(t) for t in selected),'Invalid export plan')
+    manifest=out/'EXPORT_MANIFEST.json';report=load_json(manifest) if manifest.exists() else []
+    require(isinstance(report,list),'Invalid manifest');known={x['path']:x for x in report};require(len(known)==len(report),'Duplicate manifest path')
+    expected={f'{FOLDERS[stream]}/v{a.node:04d}/{t}.csv' for t in selected};require(set(known)<=expected,'Unexpected manifest file')
+    for token in selected:
+        dest,part,checkpoint=paths(out,a.node,stream,token);rel=dest.relative_to(out).as_posix()
+        if rel in known:
+            require(dest.is_file() and dest.stat().st_size==known[rel]['bytes'] and digest(dest)==known[rel]['sha256'],'Completed file modified')
+            print('Already verified:',rel);continue
+        require(not dest.exists(),'Unmanifested final file; preserve and inspect')
+        if not checkpoint.exists() or load_json(checkpoint).get('phase')=='download':
+            with session(a.port,a.node,out) as conn:
+                require(token in catalog(conn,a.node,stream),'Selected recording missing')
+                download(conn,a.node,stream,token,part,checkpoint)
+        # Never verify in the download session: a delayed reply from the first
+        # pass must not count as a second independent read of the same offset.
+        with session(a.port,a.node,out) as conn:
+            require(token in catalog(conn,a.node,stream),'Selected recording missing')
+            rec=verify(conn,a.node,stream,token,part,checkpoint)
+        rec['path']=rel;part.rename(dest);report.append(rec);atomic_json(manifest,report)
+        print('VERIFIED',rel,rec['sha256'],flush=True)
+    print('USB EXPORT PASS: selected files independently verified; no SD deletions',flush=True)
+
 if __name__=='__main__':
     try:main()
     except (Exception,KeyboardInterrupt) as e:raise SystemExit('STOP: '+str(e))

@@ -33,7 +33,7 @@ static_assert(kSdHost!=SPI2_HOST,"SD must not claim the LoRa controller");
 // Do not mix this driver with Arduino SD/SPI on the same host.
 class EspMount final {
  sdmmc_card_t* card_=nullptr;
- bool bus_=false, fault_=false;
+ bool bus_=false, fault_=false, timedOutBeforeMount_=false;
  bool fail(){fault_=true;return false;}
  public:
  const char* root()const{return "/sd";}
@@ -51,8 +51,17 @@ class EspMount final {
   esp_vfs_fat_mount_config_t config{};
   config.format_if_mount_failed=false;config.max_files=2;config.disk_status_check_enable=true;
   // A failed mount can leave SDK state uncertain. Do not free/retry blindly.
-  if(esp_vfs_fat_sdspi_mount(root(),&host,&device,&config,&card_)!=ESP_OK || !card_)return fail();
+  const esp_err_t rc=esp_vfs_fat_sdspi_mount(root(),&host,&device,&config,&card_);
+  if(rc!=ESP_OK || !card_){timedOutBeforeMount_=rc==ESP_ERR_TIMEOUT && !card_;return fail();}
   return true;
+ }
+ // ESP-IDF 5.5.5 card-init timeout precedes FAT/VFS mount. Its error
+ // path removes the SDSPI device. Require successful release of our own bus.
+ // Never clear fault_ or permit a second mount on this object.
+ bool releaseTimedOutMount(){
+  if(!fault_||!timedOutBeforeMount_||!bus_||card_)return false;
+  if(spi_bus_free(kSdHost)!=ESP_OK)return false;
+  bus_=false;return true;
  }
  bool unmount(){
   if(fault_||!bus_||!card_)return false;

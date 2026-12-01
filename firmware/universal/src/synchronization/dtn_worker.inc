@@ -2,6 +2,7 @@
 // CLOUD4 candidate preserves offline defaults and the existing private bench profile.
 #include "dtn_worker.h"
 #include "../../../shared/storage/research_export.h"
+#include "../../../shared/storage/shutdown_barrier.h"
 #include "../../../shared/storage/dtn_journal.h"
 #include <WiFi.h>
 #include <esp_http_client.h>
@@ -57,6 +58,14 @@ StudySF::Encoder studyEncoder;
 // Volatile manual recording mode; no persistence or new storage owner.
 std::atomic<bool> studyContinuous{false};
 std::atomic<bool> studyStorageReady{false};
+// BTN2: one-way quiesce request, issued ONLY by the application loop.
+// The worker is the sole authority to mark Ready after unmount.
+std::atomic<Btn2::State> studyShutdown{Btn2::State::Running};
+std::atomic<bool> studyWorkerDead{false};
+// Set only by the sole worker after a clean pre-mount timeout and bus release.
+std::atomic<bool> studyStartupUnavailableClean{false};
+bool shutdownRequested(){return studyShutdown.load()==Btn2::State::Requested;}
+bool captureOpen(){return Btn2::admission(studyShutdown.load());}
 #if THESIS_STUDY_SF_CLOUD == 1
 std::atomic<uint32_t> shorePermitStamp{0};
 std::atomic<uint8_t> studyNetState{0};
@@ -70,7 +79,7 @@ std::atomic<uint32_t> researchAttempted[2]{{0},{0}}, researchLost[2]{{0},{0}}, r
 std::atomic<bool> researchFault[2]{{false},{false}};
 uint32_t studyNode=0;char studyBoot[37]{};
 void researchSubmit(ResearchLog::Row& row,uint32_t ms,const char* utc,bool encoded){
- if(!studyContinuous.load())return;
+ if(!captureOpen()||!studyContinuous.load())return;
  const unsigned i=unsigned(row.stream);
  row.ms=ms;row.number=researchAttempted[i].fetch_add(1)+1;row.lost=researchLost[i].load();
  if(StudySF::utcValid(utc))memcpy(row.utc,utc,21);
@@ -80,7 +89,7 @@ void researchSubmit(ResearchLog::Row& row,uint32_t ms,const char* utc,bool encod
  }
 }
 bool exportAllowed(){
- if(studyContinuous.load()||!studyStorageReady.load()||!studyQueue||uxQueueMessagesWaiting(studyQueue)||!researchQueue||uxQueueMessagesWaiting(researchQueue))return false;
+ if(!captureOpen()||studyContinuous.load()||!studyStorageReady.load()||!studyQueue||uxQueueMessagesWaiting(studyQueue)||!researchQueue||uxQueueMessagesWaiting(researchQueue))return false;
 #if THESIS_STUDY_SF_CLOUD == 1
  if(shorePermitFresh()||studyNetState.load()!=0)return false;
 #endif
@@ -174,7 +183,22 @@ void studyWorker(void* opaque){
 #else
  const bool reclaimAcknowledged=false;
 #endif
- if(!mount.mount()||!journal.begin(mount.root(),studyNode,studyBoot,reclaimAcknowledged)){Serial.println("[STUDY-SF] STORAGE_START_FAILED; no durability claim");vTaskDelete(nullptr);return;}
+ if(!mount.mount()){
+   bool released=false;
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1 && THESIS_STUDY_SF_CLOUD != 1
+   released=mount.releaseTimedOutMount();
+#endif
+   studyWorkerDead.store(true);
+   Serial.printf("[STUDY-SF] STORAGE_START_FAILED; cleanUnavailable=%u; no durability claim\n",unsigned(released));
+   // Publish only after cleanup; no further storage calls on this path.
+   studyStartupUnavailableClean.store(released);
+   vTaskDelete(nullptr);return;
+ }
+ if(!journal.begin(mount.root(),studyNode,studyBoot,reclaimAcknowledged)){
+   studyWorkerDead.store(true);
+   Serial.println("[STUDY-SF] STORAGE_START_FAILED journal; no durability claim");
+   vTaskDelete(nullptr);return;
+ }
  studyStorageReady.store(true);
 #if THESIS_STUDY_SF_OFFLINE_V003 == 1 || (THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1 && THESIS_STUDY_SF_CLOUD != 1)
  Serial.printf("[STUDY-SF] OFFLINE_READY node=%lu path=/sd/study_sf/v%04lu/%s.jsonl; WIFI=DISABLED\n",(unsigned long)studyNode,(unsigned long)studyNode,studyBoot);
@@ -198,7 +222,7 @@ void studyWorker(void* opaque){
 #endif
 #endif
  for(;;){StudySF::Record record{};
-  if(xQueueReceive(studyQueue,&record,0)==pdTRUE){if(!journal.append(record)){studyStorageReady.store(false);Serial.println("[STUDY-SF] STORAGE_WRITE_FAILED; STOP; review retained files");vTaskDelete(nullptr);return;}Serial.println("[STUDY-SF] APPEND_CHECKED");
+  if(xQueueReceive(studyQueue,&record,0)==pdTRUE){if(!journal.append(record)){studyStorageReady.store(false);studyWorkerDead.store(true);if(shutdownRequested())studyShutdown.store(Btn2::State::Failed);Serial.println("[STUDY-SF] STORAGE_WRITE_FAILED; STOP; review retained files");vTaskDelete(nullptr);return;}Serial.println("[STUDY-SF] APPEND_CHECKED");
 #if THESIS_STUDY_SF_OFFLINE_V003 == 1 || THESIS_STUDY_SF_SYNC_V003 == 1 || THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
   // Exact appended/read-back-checked record, for local serial evidence only.
   Serial.printf("[STUDY-SF] STORED %s\n",record.line);
@@ -206,6 +230,32 @@ void studyWorker(void* opaque){
   }
   // Same worker and native mount, with no research upload or reclamation path.
   researchPoll(mount.root());
+  if(shutdownRequested()){
+    // No new admission from the loop after the request. We are between
+    // completed append operations; prior in-flight export/HTTP has returned.
+    ResearchExport::Request discarded;
+    if(exportQueue&&xQueueReceive(exportQueue,&discarded,0)==pdTRUE)
+      Serial.println("[REX] BUSY SHUTDOWN_REQUESTED");
+    const bool empty=uxQueueMessagesWaiting(studyQueue)==0 && researchQueue &&
+       uxQueueMessagesWaiting(researchQueue)==0 && exportQueue && uxQueueMessagesWaiting(exportQueue)==0;
+    const auto action=Btn2::next(studyStorageReady.load()&&!journal.storageFault(),
+       !researchFault[0].load()&&!researchFault[1].load(),empty);
+    if(action==Btn2::Action::Drain){vTaskDelay(pdMS_TO_TICKS(20));continue;}
+    // Never initiate another sync/export after noticing the request.
+    // Existing append paths already fflush/fsync/readback/close every record.
+    studyStorageReady.store(false);
+    bool netOff=true;
+#if THESIS_STUDY_SF_CLOUD == 1
+    shorePermitStamp.store(0);WiFi.persistent(false);WiFi.mode(WIFI_OFF);
+    netOff=WiFi.getMode()==WIFI_OFF;studyNetState.store(netOff?0:3);
+#endif
+    const bool unmounted=mount.unmount();
+    const bool ready=action==Btn2::Action::Quiesce && netOff && unmounted;
+    Serial.printf("[BTN2] QUIESCE ready=%u unmount=%u wifiOff=%u researchLostT=%lu researchLostW=%lu; reboot required\n",
+       unsigned(ready),unsigned(unmounted),unsigned(netOff),(unsigned long)researchLost[0].load(),(unsigned long)researchLost[1].load());
+    studyShutdown.store(ready?Btn2::State::Ready:Btn2::State::Failed);
+    vTaskDelete(nullptr);return;
+  }
   exportPoll(mount.root());
 #if THESIS_STUDY_SF_OFFLINE_V003 != 1 && (THESIS_STUDY_SF_UNIVERSAL_OFFLINE != 1 || THESIS_STUDY_SF_CLOUD == 1)
   const uint32_t now=millis();
@@ -261,7 +311,7 @@ if(journal.confirm(status,reply.body)){Serial.println("[STUDY-SF] BATCH_CONFIRME
   vTaskDelay(pdMS_TO_TICKS(20));
  }
 }
-bool enqueue(const StudySF::Record& r,bool valid){if(!valid||!studyQueue||xQueueSend(studyQueue,&r,0)!=pdTRUE){Serial.println("[STUDY-SF] CAPTURE_NOT_QUEUED; trial loss");return false;}return true;}
+bool enqueue(const StudySF::Record& r,bool valid){if(!captureOpen())return false;if(studyStartupUnavailableClean.load()){Serial.println("[STUDY-SF] CAPTURE_NOT_QUEUED storage unavailable; no durability claim");return false;}if(!valid||!studyQueue||xQueueSend(studyQueue,&r,0)!=pdTRUE){Serial.println("[STUDY-SF] CAPTURE_NOT_QUEUED; trial loss");return false;}return true;}
 } // namespace
 // Keep the positive worker compiled and linked, but provide no runtime grant.
 extern "C" {extern void (*const thesis_study_sf_link_anchor)(void*) __attribute__((used))=studyWorker;}
@@ -272,11 +322,44 @@ bool thesisResearchExportRequest(const char* line){
  return true;
 }
 bool thesisStudySfConfigured(){return storageUsable(studyConfig);}
-void thesisStudySfSetContinuous(bool continuous){if(thesisStudySfConfigured())studyContinuous.store(continuous);}
-bool thesisStudySfIsContinuous(){return studyContinuous.load();}
+void thesisStudySfSetContinuous(bool continuous){if(captureOpen()&&thesisStudySfConfigured())studyContinuous.store(continuous);}
+bool thesisStudySfIsContinuous(){return captureOpen()&&studyContinuous.load();}
 bool thesisStudySfStorageReady(){return studyStorageReady.load();}
+// Main-loop only. No serial override or live caller in this source stage.
+// Request is irreversible until reboot; ready means quiesced, not lossless.
+bool thesisStudySfRequestShutdown(){
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE != 1
+ return false;
+#else
+ if(!studyQueue||!researchQueue||!exportQueue)return false;
+#if THESIS_STUDY_SF_CLOUD != 1
+ // No worker I/O can follow the published clean-startup-failure witness.
+ // Never use !storageReady alone: it also means mounting or failed writes.
+ if(studyStartupUnavailableClean.load() && studyWorkerDead.load() && !studyStorageReady.load()){
+   if(uxQueueMessagesWaiting(studyQueue)||uxQueueMessagesWaiting(researchQueue)||uxQueueMessagesWaiting(exportQueue)){
+     Serial.println("[BTN2] SLEEP_BLOCKED unavailable storage with pending RAM records; retained until reboot");return false;
+   }
+   Btn2::State expected=Btn2::State::Running;
+   if(!studyShutdown.compare_exchange_strong(expected,Btn2::State::Requested))return false;
+   studyContinuous.store(false);
+   Serial.println("[BTN2] QUIESCE ready=1 startup storage unavailable; SPI3 released; no durability claim");
+   studyShutdown.store(Btn2::State::Ready);return true;
+ }
+#endif
+ if(!studyStorageReady.load())return false;
+ Btn2::State expected=Btn2::State::Running;
+ if(!studyShutdown.compare_exchange_strong(expected,Btn2::State::Requested))return false;
+ if(studyWorkerDead.load()){studyShutdown.store(Btn2::State::Failed);return false;}
+ studyContinuous.store(false);
 #if THESIS_STUDY_SF_CLOUD == 1
-void thesisStudySfSetShoreAllowed(bool allowed){shorePermitStamp.store(allowed?millis():0U);}
+ shorePermitStamp.store(0);
+#endif
+ return true;
+#endif
+}
+uint8_t thesisStudySfShutdownState(){return uint8_t(studyShutdown.load());}
+#if THESIS_STUDY_SF_CLOUD == 1
+void thesisStudySfSetShoreAllowed(bool allowed){shorePermitStamp.store(captureOpen()&&allowed?millis():0U);}
 uint8_t thesisStudySfNetworkState(){return studyNetState.load();}
 #endif
 bool thesisStudySfStart(uint32_t node){
@@ -292,7 +375,12 @@ void thesisResearchTelemetry(uint32_t ms,const char* utc,bool tx,const VesselPac
                              const char* rxResult,int rssi,double snr,bool positionValid,uint32_t duration){
  if(!thesisStudySfIsContinuous())return;
  ResearchLog::Row row;
- const bool ok=ResearchLog::telemetryPayload(row,tx,p.originNodeId,p.sequenceNumber,p.timestamp,rc,rxResult,rssi,snr,p.flags,p.hopCount,positionValid,p.latitude_e7,p.longitude_e7,duration);
+ // Emergency evidence uses the existing telemetry CSV columns but distinct
+ // labels, so ordinary TX/RX PDR denominators do not include control frames.
+ const char* event=nullptr;
+ if(p.packetType==PACKET_SOS)event=tx?(p.hopCount?"RELAY_SOS_TX":"SOS_TX"):"SOS_RX";
+ else if(p.packetType==PACKET_SOS_CANCEL)event=tx?(p.hopCount?"RELAY_CANCEL_TX":"CANCEL_TX"):"CANCEL_RX";
+ const bool ok=ResearchLog::telemetryPayload(row,tx,p.originNodeId,p.sequenceNumber,p.timestamp,rc,rxResult,rssi,snr,p.flags,p.hopCount,positionValid,p.latitude_e7,p.longitude_e7,duration,event);
  researchSubmit(row,ms,utc,ok);
 }
 void thesisResearchWeather(uint32_t ms,const char* utc,const ResearchLog::Weather& sample){

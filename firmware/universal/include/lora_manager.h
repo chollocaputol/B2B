@@ -47,6 +47,8 @@ void createPacket(VesselPacket &packet, bool consumeTelemetrySequence = true);
 void transmitPacket();
 void setupEmergencyIdentity();
 bool hasActiveLocalSOS();
+uint64_t localSOSGestureContext();
+bool thesisExternalSleepRadio();
 void cancelActiveSOS();
 void transmitSOS(); // Starts bounded SOS send-and-ACK session
 void processSOSRetries();

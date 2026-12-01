@@ -48,8 +48,8 @@ inline bool weatherPayload(Row& r,const Weather& w){
  f.real(w.t);f.real(w.rh);f.real(w.p);f.real(w.dhtT);f.real(w.dhtRH);f.real(w.bmeT);f.real(w.bmeRH);f.real(w.bmeP);f.real(w.mslp);f.real(w.trend);
  f.optional(w.z);f.optional(w.macroState);f.add(w.microState);f.add(w.pattern);f.real(w.dt);f.real(w.drh);f.real(w.dp);f.real(w.dewGap);f.optional(w.reused);f.optional(w.battery);return f.good();
 }
-inline bool telemetryPayload(Row& r,bool tx,uint32_t origin,uint32_t seq,uint32_t senderUptime,int rc,const char* rxResult,int rssi,double snr,unsigned flags,unsigned hops,bool fix,int32_t lat,int32_t lon,uint32_t duration){
- r.stream=Stream::Telemetry;Fields f(r.payload,sizeof(r.payload));f.add(tx?"TX":"RX");f.integer(origin);f.integer(seq);f.integer(senderUptime);
+inline bool telemetryPayload(Row& r,bool tx,uint32_t origin,uint32_t seq,uint32_t senderUptime,int rc,const char* rxResult,int rssi,double snr,unsigned flags,unsigned hops,bool fix,int32_t lat,int32_t lon,uint32_t duration,const char* event=nullptr){
+ r.stream=Stream::Telemetry;Fields f(r.payload,sizeof(r.payload));f.add(event?event:(tx?"TX":"RX"));f.integer(origin);f.integer(seq);f.integer(senderUptime);
  if(tx){f.integer(rc);f.add("");f.add("");f.add("");}else{f.add("");f.add(rxResult);f.integer(rssi);f.real(snr);}
  f.integer(flags);f.integer(hops);if(fix){f.integer(lat);f.integer(lon);}else{f.add("");f.add("");}if(tx)f.integer(duration);else f.add("");return f.good();
 }

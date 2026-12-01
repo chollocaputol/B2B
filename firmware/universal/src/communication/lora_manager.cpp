@@ -48,6 +48,7 @@ static uint32_t f23dMaxWriteUs=0,f23dMaxEnqueueUs=0,f23dReportedLost=0;
 #include "../../../shared/relay/relay_tx_readiness.h"
 #include "../../../shared/relay/relay_authorization_contract.h"
 #include "../../../shared/relay/lab_relay_gate.h"
+#include "../../../shared/relay/universal_trial_gate.h"
 #include "lora_manager.h"
 // Exact 62-byte SOS payload ingress; no SD or RF action in this function.
 #ifndef THESIS_DTN_F24M_BUILD_ONLY
@@ -797,7 +798,32 @@ void pollLoRaReceive() {
         (unsigned long)prepared.originNodeId, (unsigned long)prepared.sequenceNumber,
         (unsigned)prepared.packetType, Relay52::preflightName(gate));
     } else {
-#if THESIS_LAB_RELAY_TX == 1
+#if THESIS_MH1_TRIAL_RELAY_TX == 1
+      // Explicit isolated trial only. The existing queue has already increased
+      // the hop count; the preflight above confirms current event state.
+      // The original origin/event remain intact. No ACK forwarding or rescue claim.
+      if (MH1Trial::permits(VesselIdentity::ready(),NODE_ID,prepared.originNodeId,
+              prepared.sequenceNumber,prepared.hopCount,RelayPolicy::kMaxHops,
+              RelayPolicy::eligible(prepared.packetType),RelayPolicy::validCancelPayload(prepared))) {
+        const uint32_t began=millis();
+        Serial.printf("[MH1] RELAY_TX_BEGIN self=%lu origin=%lu event=%lu type=%u hops=%u ms=%lu TRIAL_ONLY\n",
+          (unsigned long)NODE_ID,(unsigned long)prepared.originNodeId,
+          (unsigned long)prepared.sequenceNumber,unsigned(prepared.packetType),
+          unsigned(prepared.hopCount),(unsigned long)began);
+        const int relayRc=transmitWithIdentity(reinterpret_cast<const uint8_t*>(&prepared),sizeof(prepared));
+        const uint32_t elapsed=millis()-began;
+        startReceive();
+        thesisResearchRadio(began+elapsed,true,prepared,relayRc,nullptr,0,NAN,(prepared.flags & FLAG_GPS_FIX)!=0,elapsed);
+        Serial.printf("[MH1] RELAY_TX_RESULT self=%lu origin=%lu event=%lu type=%u hops=%u rc=%d duration_ms=%lu FAR_END=UNVERIFIED\n",
+          (unsigned long)NODE_ID,(unsigned long)prepared.originNodeId,
+          (unsigned long)prepared.sequenceNumber,unsigned(prepared.packetType),
+          unsigned(prepared.hopCount),relayRc,(unsigned long)elapsed);
+      } else {
+        Serial.printf("[MH1] RELAY_BLOCKED self=%lu origin=%lu event=%lu type=%u hops=%u\n",
+          (unsigned long)NODE_ID,(unsigned long)prepared.originNodeId,
+          (unsigned long)prepared.sequenceNumber,unsigned(prepared.packetType),unsigned(prepared.hopCount));
+      }
+#elif THESIS_LAB_RELAY_TX == 1
       // BENCH ONLY: fixed three-node route 001 -> 002 -> 003. This is NOT
       // a cryptographic security authorization, nor suitable for sea trials.
       if (ThesisLabRelay::permits(prepared, NODE_ID)) {
@@ -1047,7 +1073,14 @@ static void sendPendingSOS() {
   f23dSDPacket("TX_BEGIN",pendingSOS,0,sosAttempts);
 #endif
 // F23D SD end
+#if THESIS_MH1_TRIAL_RELAY_TX == 1
+  const uint32_t mh2Began=millis();
+#endif
   const int state = transmitWithIdentity(reinterpret_cast<uint8_t*>(&pendingSOS), sizeof(pendingSOS));
+#if THESIS_MH1_TRIAL_RELAY_TX == 1
+  const uint32_t mh2Ended=millis();
+  thesisResearchRadio(mh2Ended,true,pendingSOS,state,nullptr,0,NAN,(pendingSOS.flags & FLAG_GPS_FIX)!=0,mh2Ended-mh2Began);
+#endif
   if (state == RADIOLIB_ERR_NONE) { ++txCount; lastTXSuccess = true;
     Serial.println("[SOS-A] RADIO TX SUCCESS; AWAITING B ACK");
   } else { ++txFailures; lastTXSuccess = false;
@@ -1167,7 +1200,14 @@ static void sendPendingCancel() {
   f23dSDPacket("TX_BEGIN",pendingCancel,0,cancelAttempts);
 #endif
 // F23D SD end
+#if THESIS_MH1_TRIAL_RELAY_TX == 1
+  const uint32_t mh2Began=millis();
+#endif
   const int state = transmitWithIdentity(reinterpret_cast<uint8_t*>(&pendingCancel), sizeof(pendingCancel));
+#if THESIS_MH1_TRIAL_RELAY_TX == 1
+  const uint32_t mh2Ended=millis();
+  thesisResearchRadio(mh2Ended,true,pendingCancel,state,nullptr,0,NAN,(pendingCancel.flags & FLAG_GPS_FIX)!=0,mh2Ended-mh2Began);
+#endif
   startReceive();
 // F23D SD begin
 #if THESIS_F23D_SD_EVIDENCE
@@ -1181,6 +1221,25 @@ static void sendPendingCancel() {
     cancelAttempts, CANCEL_MAX_ATTEMPTS,
     (unsigned long)pendingCancel.sequenceNumber, state);
 }
+
+// Read-only local SOS identity for the main-loop power-key gesture.
+// bit0: active; bit1: cancellation pending; upper bits: local event ID.
+uint64_t localSOSGestureContext() {
+  const uint32_t id = cancelPending ? pendingCancel.sequenceNumber : (activeEmergency ? activeEmergencyId : 0U);
+  return (uint64_t(id) << 2) | (activeEmergency ? 1U : 0U) | (cancelPending ? 2U : 0U);
+}
+
+// Main-loop only: no active/pending emergency, queued relay or RX/CAD work.
+// Sleep is not RF isolation or proof of absence of a new incoming packet.
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
+bool thesisExternalSleepRadio() {
+  if (!VesselIdentity::ready() || activeEmergency || sosPending || cancelPending ||
+      getActiveSOSCount()>0 || macCadScanActive || relayDryRun.size()!=0 ||
+      digitalRead(LORA_DIO1)==HIGH) return false;
+  if (radio.sleep()!=RADIOLIB_ERR_NONE) {startReceive();return false;}
+  return true;
+}
+#endif
 
 bool hasActiveLocalSOS() {
 #if THESIS_F05_RECOVERY == 1
@@ -1400,6 +1459,9 @@ static void processReceivedPacket(const uint8_t *buffer, size_t length,
       Serial.println("[PEER-SOS] CANCEL_MISMATCH payload; NO ACK"); prepareRelayAfterSOSState(p, false, "CANCEL_PAYLOAD"); return;
     }
     const auto result=peerSOSTable.cancel(p.originNodeId,cancelId,millis());
+#if THESIS_MH1_TRIAL_RELAY_TX == 1
+    thesisResearchRadio(millis(),false,p,0,MultiPeerSOS::name(result),rssi,snr,(p.flags & FLAG_GPS_FIX)!=0,0);
+#endif
 // F23D readiness begin
 // F23D SD begin
 // F23D SD restore: #if THESIS_F23D_RX_OBSERVER == 1
@@ -1434,6 +1496,9 @@ static void processReceivedPacket(const uint8_t *buffer, size_t length,
   }
   if (p.packetType == PACKET_SOS) {
     const auto result=peerSOSTable.receiveSOS(p.originNodeId,p.sequenceNumber,millis());
+#if THESIS_MH1_TRIAL_RELAY_TX == 1
+    thesisResearchRadio(millis(),false,p,0,MultiPeerSOS::name(result),rssi,snr,(p.flags & FLAG_GPS_FIX)!=0,0);
+#endif
 // F23D readiness begin
 // F23D SD begin
 // F23D SD restore: #if THESIS_F23D_RX_OBSERVER == 1

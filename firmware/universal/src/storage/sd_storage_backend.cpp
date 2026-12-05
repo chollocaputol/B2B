@@ -13,6 +13,7 @@
 #include <esp_vfs_fat.h>
 #include <driver/spi_master.h>
 #include <driver/sdspi_host.h>
+#include <cstring>
 #include <esp_idf_version.h>
 #include <esp32-hal-spi.h>
 #if !defined(CONFIG_IDF_TARGET_ESP32S3) || !CONFIG_IDF_TARGET_ESP32S3
@@ -33,12 +34,15 @@ static_assert(kSdHost!=SPI2_HOST,"SD must not claim the LoRa controller");
 // Do not mix this driver with Arduino SD/SPI on the same host.
 class EspMount final {
  sdmmc_card_t* card_=nullptr;
- bool bus_=false, fault_=false, timedOutBeforeMount_=false;
+ bool bus_=false, fault_=false, timedOutBeforeMount_=false, released_=false;
+ unsigned char cid_[sizeof(((sdmmc_card_t*)nullptr)->cid)]{};
+ bool haveCid_=false;
  bool fail(){fault_=true;return false;}
  public:
  const char* root()const{return "/sd";}
  bool mount(){
   if(bus_||card_||fault_)return false;
+  released_=false;
   spi_bus_config_t bus{};
   bus.mosi_io_num=35;bus.miso_io_num=37;bus.sclk_io_num=36;
   bus.quadwp_io_num=-1;bus.quadhd_io_num=-1;
@@ -61,15 +65,20 @@ class EspMount final {
  bool releaseTimedOutMount(){
   if(!fault_||!timedOutBeforeMount_||!bus_||card_)return false;
   if(spi_bus_free(kSdHost)!=ESP_OK)return false;
-  bus_=false;return true;
+  bus_=false;released_=true;return true;
  }
  bool unmount(){
   if(fault_||!bus_||!card_)return false;
   if(esp_vfs_fat_sdcard_unmount(root(),card_)!=ESP_OK)return fail();
   card_=nullptr;
   if(spi_bus_free(kSdHost)!=ESP_OK)return fail();
-  bus_=false;return true;
+  bus_=false;released_=true;return true;
  }
+ // No claim of identity authenticity: this only detects a changed card.
+ bool rememberCard(){if(!card_||!bus_||fault_)return false;std::memcpy(cid_,&card_->cid,sizeof(cid_));haveCid_=true;return true;}
+ bool sameCard()const{return haveCid_&&card_&&bus_&&!fault_&&std::memcmp(cid_,&card_->cid,sizeof(cid_))==0;}
+ bool released()const{return released_&&!bus_&&!card_;}
+ bool resetReleased(){if(!released())return false;fault_=false;timedOutBeforeMount_=false;return true;}
 };
 using Target=DTNF24Y::Backend<EspMount>;
 using Mode=DTNF24Y::Mode;using Action=DTNF24Y::Action;

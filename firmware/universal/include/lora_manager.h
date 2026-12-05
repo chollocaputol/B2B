@@ -49,6 +49,10 @@ void setupEmergencyIdentity();
 bool hasActiveLocalSOS();
 uint64_t localSOSGestureContext();
 bool thesisExternalSleepRadio();
+// Main-loop-only soft-power gates. Active distress and pending cancellation block sleep.
+const char* thesisExternalSleepBlockReason();
+uint8_t thesisExternalCancelAttempts();
+bool hasRecoveredPendingCancel();
 void cancelActiveSOS();
 void transmitSOS(); // Starts bounded SOS send-and-ACK session
 void processSOSRetries();

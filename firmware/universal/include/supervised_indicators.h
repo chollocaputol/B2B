@@ -51,6 +51,18 @@
 #if THESIS_GPIO2_FLEET_OUTPUTS && (THESIS_GPIO2_WIRING_REVIEWED != 1 || THESIS_STUDY_SF_UNIVERSAL_OFFLINE != 1 || THESIS_V003_F13_SUPERVISED_DRIVER != 1 || THESIS_V003_F13_LIVE_OUTPUTS || THESIS_V003_F13_EXPLICIT_OPT_IN || THESIS_V003_F13_HARDWARE_REVIEWED || THESIS_FLEET_USB_ENROLLMENT || THESIS_F22_FLEET_OPERATIONAL || THESIS_F22R3A_STANDARD_FLEET_PREVIEW || THESIS_F22R2_PASSIVE_CAPABILITY_OBSERVER || THESIS_F23D_PHYSICAL_CANDIDATE || THESIS_F23D_SD_EVIDENCE || THESIS_V003_F08_INDICATOR_BENCH || THESIS_V003_F14_INDICATOR_PROBE || THESIS_LAB_RELAY_TX)
 #error "GPIO2 requires independently reviewed fleet wiring and exclusive GPIO ownership"
 #endif
+#ifndef THESIS_OLED_INDICATOR_TEST
+#define THESIS_OLED_INDICATOR_TEST 0
+#endif
+#if THESIS_OLED_INDICATOR_TEST != 0 && THESIS_OLED_INDICATOR_TEST != 1
+#error "Invalid OLED indicator test flag"
+#endif
+#if THESIS_OLED_INDICATOR_TEST && (!THESIS_GPIO2_FLEET_OUTPUTS || !THESIS_V003_F13_SUPERVISED_DRIVER || !THESIS_V003_F19_DUAL_DISPLAY || !THESIS_V003_F09_SHARED_SENSOR_BUS)
+#error "OLED test needs reviewed fleet output owner and shared sensor wiring"
+#endif
+#if THESIS_OLED_INDICATOR_TEST
+#include "indicator_bench_test.h"
+#endif
 namespace V003F13Indicators {
 static constexpr int kYellowPin = 39;
 static constexpr int kRedPin = 44;
@@ -80,6 +92,9 @@ class Controller {
     bool ok = true;
     for (int p : pins) ok = (gpio_set_level(static_cast<gpio_num_t>(p), 0) == ESP_OK) && ok;
     if (!ok) return false;
+#if THESIS_OLED_INDICATOR_TEST
+    bench_.cancel(); benchPolicy_ = WeatherIndicators::Policy{}; benchDriving_ = false;
+#endif
     previous_ = WeatherIndicators::Outputs{};
     applied_ = WeatherIndicators::Outputs{};
     policy_ = WeatherIndicators::Policy{};
@@ -93,6 +108,9 @@ class Controller {
   void begin(bool vessel003Authorized, bool pmuBldo2EnableBit) {
     authorized_ = vessel003Authorized && pmuBldo2EnableBit;
     railLost_ = false;
+#if THESIS_OLED_INDICATOR_TEST
+    bench_.cancel(); benchPolicy_ = WeatherIndicators::Policy{}; benchDriving_ = false;
+#endif
     previous_ = WeatherIndicators::Outputs{};
     applied_ = WeatherIndicators::Outputs{};
     policy_ = WeatherIndicators::Policy{};
@@ -122,12 +140,19 @@ class Controller {
   }
 
   void tick(uint32_t now, uint8_t macroState, bool macroInputsValid,
-            bool localSOS, bool receivedSOS, bool pmuBldo2EnableBit) {
+            bool localSOS, bool receivedSOS, bool pmuBldo2EnableBit,
+            bool benchContext = false) {
+#if !THESIS_OLED_INDICATOR_TEST
+    (void)benchContext;
+#endif
     if (!authorized_ || railLost_) return;
     if (!pmuBldo2EnableBit) {
       // Fail closed, latched until reboot: a dropped PMU enable state
       // must not automatically rearm outputs when the rail returns.
       railLost_ = true;
+#if THESIS_OLED_INDICATOR_TEST
+      bench_.cancel(); benchPolicy_ = WeatherIndicators::Policy{}; benchDriving_ = false;
+#endif
       previous_ = WeatherIndicators::Outputs{};
       policy_ = WeatherIndicators::Policy{};
       if constexpr (kPhysicalOutputsEnabled) {
@@ -137,10 +162,20 @@ class Controller {
       }
       return;
     }
-    // Production weather policy: macro valid FRONT/SQUALL and *real* SOS only.
-    // F10 experimental risk never reaches this hardware-owning function.
+    // Real policy always evaluated first. F10 remains virtual-only.
+    // The separate opt-in bench pattern never changes real weather/SOS state.
     previous_ = policy_.update(now, macroState, macroInputsValid,
                                localSOS, receivedSOS);
+#if THESIS_OLED_INDICATOR_TEST
+    const auto pattern = bench_.tick(now, benchContext && benchEligible());
+    benchDriving_ = pattern != IndicatorBench::Pattern::Off;
+    if (benchDriving_) {
+      using P = IndicatorBench::Pattern;
+      previous_ = benchPolicy_.update(now,
+          pattern == P::Front ? WEATHER_FRONT : pattern == P::Squall ? WEATHER_SQUALL : WEATHER_NORMAL,
+          true, pattern == P::SOS, false);
+    } else benchPolicy_ = WeatherIndicators::Policy{};
+#endif
     if constexpr (kPhysicalOutputsEnabled) {
       // Write only transitions: no continuous GPIO bus churn in the fast loop.
       if (previous_.yellow != applied_.yellow)
@@ -153,11 +188,43 @@ class Controller {
     }
   }
 
+#if THESIS_OLED_INDICATOR_TEST
+  bool benchEligible() const {
+    return kFleetOutputsEnabled && authorized_ && !railLost_ &&
+           policy_.mode() == WeatherIndicators::Mode::Off;
+  }
+  IndicatorBench::Pattern cycleBench(uint32_t now, bool context) {
+    const auto p = bench_.cycle(now, context && benchEligible());
+    benchPolicy_ = WeatherIndicators::Policy{};
+    if (p == IndicatorBench::Pattern::Off) cancelBench();
+    return p;
+  }
+  void cancelBench() {
+    bench_.cancel(); benchPolicy_ = WeatherIndicators::Policy{};
+    // The existing driver remains the sole owner of all output writes.
+    // Only clear an actively applied test, never an actual warning.
+    if (benchDriving_ && authorized_ && !railLost_ &&
+        policy_.mode() == WeatherIndicators::Mode::Off) {
+      digitalWrite(kYellowPin, LOW); digitalWrite(kRedPin, LOW);
+      digitalWrite(kBuzzerDriverPin, LOW);
+      previous_ = WeatherIndicators::Outputs{};
+      applied_ = previous_;
+    }
+    benchDriving_ = false;
+  }
+  bool benchActive() const { return bench_.active(); }
+  IndicatorBench::Pattern benchSelection() const { return bench_.selected(); }
+#endif
   bool authorized() const { return authorized_; }
   bool railLost() const { return railLost_; }
   WeatherIndicators::Mode mode() const { return policy_.mode(); }
   WeatherIndicators::Outputs outputs() const { return previous_; }
  private:
+#if THESIS_OLED_INDICATOR_TEST
+  IndicatorBench::Session bench_{};
+  WeatherIndicators::Policy benchPolicy_{};
+  bool benchDriving_ = false;
+#endif
   bool authorized_ = false;
   bool railLost_ = false;
   WeatherIndicators::Policy policy_{};

@@ -18,6 +18,7 @@ bool thesisStudySfStorageReady();
 // Main-loop-only irreversible request. 0 running, 1 requested, 2 ready, 3 failed.
 // No power-off authorization implied by this interface alone.
 bool thesisStudySfRequestShutdown();
+const char* thesisStudySfShutdownBlockReason();
 uint8_t thesisStudySfShutdownState();
 #if THESIS_STUDY_SF_CLOUD == 1
 void thesisStudySfSetShoreAllowed(bool allowed);

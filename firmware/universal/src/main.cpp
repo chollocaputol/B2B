@@ -749,8 +749,8 @@ void loop() {
   }
 #endif
 #if THESIS_V003_F13_SUPERVISED_DRIVER == 1
-  // Independent F13 production-weather policy; never uses OLED demos or
-  // experimental F10 micro-watch as a physical warning source.
+  // Independent F13 real warning policy. Only the opt-in local bench
+  // profile may request a separate timed test pattern; micro stays virtual.
   const uint32_t f13Now = millis();
   // PMU enable-bit polling is limited to 1 Hz; sensor/radio loop stays free.
   // This bit is not a measurement of the external rail voltage/current.
@@ -762,17 +762,30 @@ void loop() {
   bool f13HardwareValid = weatherInputsValid;
   f13Indicators.tick(f13Now, f13HardwareState, f13HardwareValid,
                      hasActiveLocalSOS(), getActiveSOSCount() > 0,
-                     f13RailEnableBitCached);
+                     f13RailEnableBitCached
+#if THESIS_OLED_INDICATOR_TEST
+                     , oledAvailable && !f19Display.operational() && oledPage == 4U &&
+                       !ExternalButton::waiting && !ExternalButton::terminal && !ExternalButton::fault.load()
+#endif
+                     );
   if (f13Indicators.authorized() &&
       uint32_t(f13Now - f13LastReportMs) >= 60000UL) {
     f13LastReportMs = f13Now;
     const auto physical = f13Indicators.outputs();
     Serial.printf("[F13-DRIVER] mode=%u yellow=%u red=%u buzzer=%u "
-                  "GPIO_OUTPUTS=%s railLost=%u micro=VIRTUAL_ONLY\n",
+                  "GPIO_OUTPUTS=%s railLost=%u micro=VIRTUAL_ONLY"
+#if THESIS_OLED_INDICATOR_TEST
+                  " bench=%u"
+#endif
+                  "\n",
                   unsigned(f13Indicators.mode()), unsigned(physical.yellow),
                   unsigned(physical.red), unsigned(physical.buzzer),
                   V003F13Indicators::kPhysicalOutputsEnabled ? "LIVE" : "DISABLED",
-                  unsigned(f13Indicators.railLost()));
+                  unsigned(f13Indicators.railLost())
+#if THESIS_OLED_INDICATOR_TEST
+                   , unsigned(f13Indicators.benchActive())
+#endif
+                   );
   }
 #endif
 

@@ -832,6 +832,86 @@ void updateOLED() {
   if (!oledAvailable) return;
   // Ensure OLED is targeted before drawing
   switchI2C(OLED_SDA_PIN, OLED_SCL_PIN);
+#if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1 && THESIS_BTN4_IO2_SLEEP_LIVE == 1
+  // Show a brief rejection only after an operator sleep attempt. Real SOS
+  // supersedes an unrelated notice; an explicit SOS block may be shown briefly.
+  const char* power=ExternalButton::powerStatus();
+  const bool distress=hasActiveLocalSOS() || getActiveSOSCount()>0;
+  if(power && (distress ? strcmp(power,"SOS ACTIVE")==0 : strcmp(power,"SOS ACTIVE")!=0)){
+    const bool cancelNotice=strcmp(power,"CANCEL ACK PENDING")==0;
+    const char* gate=thesisExternalSleepBlockReason();
+    // Never show stale "pending" once the durable transaction has completed.
+    // An expired notice never queues a shutdown; a new long hold is required.
+    const bool finished=cancelNotice && !gate;
+    const char* reason=finished?"Check SOS status":(cancelNotice && gate?gate:power);
+    const char* hint="";
+    char progress[24]={};
+    if(finished)hint="Hold again to sleep";
+    else if(distress)hint=hasActiveLocalSOS()?"Cancel local SOS":"Received SOS active";
+    else if(cancelNotice && gate && strcmp(gate,"CANCEL ACK PENDING")==0){
+      snprintf(progress,sizeof(progress),"Attempts: %u/4",unsigned(thesisExternalCancelAttempts()));
+      hint=hasRecoveredPendingCancel()?"5 taps: resume":"Wait; hold again";
+    }else if(strcmp(power,"HOLD TO RESTART")==0)hint="Hold to reboot";
+    // Match the active operational orientation; development pages remain R0.
+    bool portrait=false;
+#if THESIS_V003_F19_DUAL_DISPLAY == 1
+    portrait=(f19Display.operational() || distress) && f19Display.portrait();
+#endif
+    u8g2.setPowerSave(0);
+    u8g2.setDisplayRotation(portrait?U8G2_R1:U8G2_R0);
+#if THESIS_V003_F19_DUAL_DISPLAY == 1
+    f19PhysicalScreenAsleep=false;f21PhysicalPortrait=portrait;
+#endif
+    const int width=portrait?64:128;
+    u8g2.clearBuffer();u8g2.setDrawColor(1);u8g2.setFont(u8g2_font_5x8_tf);
+    // Same 13px inverted header, monochrome alert icon and cards as F21 OP pages.
+    u8g2.drawBox(0,0,width,13);u8g2.setDrawColor(0);
+#if THESIS_V003_F19_DUAL_DISPLAY == 1
+    oledF21Icon(F21Icon::Alert,portrait?2:3,1);
+#endif
+    u8g2.drawStr(portrait?13:17,10,portrait?(finished?"CANCEL":"SLEEP"):(finished?"CANCEL FINISHED":"SLEEP BLOCKED"));
+    u8g2.setDrawColor(1);
+    auto centered=[&](const char* text,int y){
+      const int w=u8g2.getStrWidth(text);
+      if(w<=width-6)u8g2.drawStr((width-w)/2,y,text);
+    };
+    // Wrap at measured glyph widths, including a hard break for a long word.
+    auto wrapped=[&](const char* text,int y,int step,unsigned limit){
+      u8g2.setFont(u8g2_font_5x8_tf);
+      for(unsigned row=0;row<limit && *text;++row){
+        while(*text==' ')++text;
+        if(!*text)break;
+        char line[40]={};unsigned n=0,lastSpace=0;
+        while(text[n] && n+1<sizeof(line)){
+          line[n]=text[n];line[n+1]=0;
+          if(u8g2.getStrWidth(line)>width-10){line[n]=0;break;}
+          if(text[n]==' ')lastSpace=n;
+          ++n;
+        }
+        if(text[n] && text[n]!=' ' && lastSpace){n=lastSpace;line[n]=0;}
+        if(!n)break;
+        centered(line,y+int(row)*step);text+=n;
+      }
+    };
+    if(portrait){
+      u8g2.drawFrame(1,16,62,96);
+      u8g2.setFont(u8g2_font_7x14B_tf);centered(finished?"FINISHED":"BLOCKED",32);
+      u8g2.drawHLine(4,37,56);
+      wrapped(reason,49,11,3);
+      wrapped(progress,78,10,2);
+      wrapped(hint,99,10,2);
+    }else{
+      u8g2.drawFrame(1,15,126,40);
+      u8g2.setFont(u8g2_font_7x14B_tf);
+      if(u8g2.getStrWidth(reason)<=width-10)centered(reason,30);
+      else wrapped(reason,27,10,1);
+      wrapped(progress,40,10,1);
+      wrapped(hint,51,10,1);
+    }
+    // A notice is not a navigable page; no misleading page dots.
+    u8g2.sendBuffer();return;
+  }
+#endif
 #if THESIS_V003_F19_DUAL_DISPLAY == 1
   // Screen sleep affects OLED ONLY. Distress wakes it and takes precedence.
   const bool f19SOS=V003F19Display::emergencyActive(
@@ -1175,6 +1255,27 @@ void oledPDRPage() {
 // ALERT INDICATOR DISPLAY (SIMULATED LED/BUZZER ONLY)
 // ============================================================
 void oledAlertPage() {
+#if THESIS_OLED_INDICATOR_TEST
+  {
+  u8g2.clearBuffer(); u8g2.setFont(u8g2_font_6x10_tf);
+  char line[24];
+  u8g2.drawStr(0,9,"HW TEST 5/" OLED_PAGE_TOTAL);
+  const bool canTest = f13Indicators.benchEligible() && f13RailEnableBitCached &&
+      !ExternalButton::waiting && !ExternalButton::terminal && !ExternalButton::fault.load();
+  if (!canTest) u8g2.drawStr(0,20,"TEST BLOCKED");
+  else if (f13Indicators.benchActive()) {
+    snprintf(line,sizeof(line),"TEST: %s",IndicatorBench::name(f13Indicators.benchSelection()));
+    u8g2.drawStr(0,20,line);
+  } else u8g2.drawStr(0,20,"IDLE - HOLD TO TEST");
+  const auto out=f13Indicators.outputs();
+  snprintf(line,sizeof(line),"Y:%s R:%s",out.yellow?"ON":"OFF",out.red?"ON":"OFF");
+  u8g2.drawStr(0,32,line);
+  snprintf(line,sizeof(line),"BUZZER:%s",out.buzzer?"ON":"OFF"); u8g2.drawStr(0,43,line);
+  u8g2.drawStr(0,53,"LOCAL TEST / 6s MAX");
+  u8g2.drawStr(0,63,"HOLD:TEST TAP:EXIT"); u8g2.sendBuffer();
+  return;
+  }
+#endif
   uint8_t indicatorState = weatherState;
   if (alertDemoMode == 1) indicatorState = WEATHER_NORMAL;
   if (alertDemoMode == 2) indicatorState = WEATHER_FRONT;

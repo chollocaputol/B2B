@@ -99,6 +99,7 @@ extern bool thesisF25CObserveCancelPacket(const VesselPacket&,uint8_t);
 #if THESIS_F05_RECOVERY == 1
 #include "../../../shared/storage/sos_recovery.h"
 #endif
+#include "../../../shared/hardware/sleep_cancel_policy.h"
 #ifndef THESIS_SD_LOGGER
 #define THESIS_SD_LOGGER 0
 #endif
@@ -362,6 +363,7 @@ static constexpr unsigned long SOS_RETRY_MS = 4500UL;
 
 // Cancellation transaction is independent of any newer SOS. RAM only.
 static bool cancelPending = false;
+
 static VesselPacket pendingCancel = {};
 static uint8_t cancelAttempts = 0;
 static unsigned long lastCancelAttempt = 0;
@@ -1232,18 +1234,37 @@ uint64_t localSOSGestureContext() {
 // Main-loop only: no active/pending emergency, queued relay or RX/CAD work.
 // Sleep is not RF isolation or proof of absence of a new incoming packet.
 #if THESIS_STUDY_SF_UNIVERSAL_OFFLINE == 1
+const char* thesisExternalSleepBlockReason() {
+  const bool distress=activeEmergency || sosPending || getActiveSOSCount()>0;
+#if THESIS_F05_RECOVERY == 1
+  const bool durable=SleepCancelPolicy::matchesPending(F05Recovery::saved,
+      pendingCancel.sequenceNumber,cancelAttempts);
+  return SleepCancelPolicy::blockReason(VesselIdentity::ready(),distress,
+      nvsReady && !F05Recovery::storageBlocked,cancelPending,durable);
+#else
+  return SleepCancelPolicy::blockReason(VesselIdentity::ready(),distress,true,cancelPending,false);
+#endif
+}
+uint8_t thesisExternalCancelAttempts() { return cancelAttempts; }
 bool thesisExternalSleepRadio() {
-  if (!VesselIdentity::ready() || activeEmergency || sosPending || cancelPending ||
-      getActiveSOSCount()>0 || macCadScanActive || relayDryRun.size()!=0 ||
+  if (thesisExternalSleepBlockReason() ||
+      macCadScanActive || relayDryRun.size()!=0 ||
       digitalRead(LORA_DIO1)==HIGH) return false;
   if (radio.sleep()!=RADIOLIB_ERR_NONE) {startReceive();return false;}
   return true;
 }
 #endif
 
-bool hasActiveLocalSOS() {
+bool hasRecoveredPendingCancel() {
 #if THESIS_F05_RECOVERY == 1
-  // A recovered pending cancellation requires a deliberate 5s hold.
+  return cancelPending && F05Recovery::recoveredCancelNeedsHold;
+#else
+  return false;
+#endif
+}
+bool hasActiveLocalSOS() {
+#if THESIS_F05_RECOVERY == 1 && !THESIS_BTN4_IO2_SLEEP_LIVE
+  // Preserve legacy input contract outside the live combined power profile.
   return activeEmergency || F05Recovery::recoveredCancelNeedsHold;
 #else
   return activeEmergency;

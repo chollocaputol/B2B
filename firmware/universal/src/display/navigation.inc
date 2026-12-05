@@ -264,9 +264,23 @@ void handleOLEDButton() {
         Serial.printf("[SHORE] MODE=%s GATE=%s; VOLATILE=1; GPS_UNCHANGED=1\n",StudyShore::modeName(studyShore.mode()),studyShore.allowed()?"ALLOWED":"BLOCKED");
 #endif
       } else if (oledPage == 4 && duration >= BUTTON_LONG_PRESS_MS) {
+#if THESIS_OLED_INDICATOR_TEST
+        const bool liveWarning = weatherInputsValid &&
+          (weatherState == WEATHER_FRONT || weatherState == WEATHER_SQUALL);
+        const bool canTest = oledAvailable && f13RailEnableBitCached && !liveWarning &&
+          !hasActiveLocalSOS() && getActiveSOSCount()==0 &&
+          !ExternalButton::waiting && !ExternalButton::terminal && !ExternalButton::fault.load();
+        const auto pattern = f13Indicators.cycleBench(millis(),canTest);
+        Serial.printf("[IND-TEST] %s pattern=%s LOCAL_ONLY=1 NO_SOS_TX=1\n",
+          canTest && f13Indicators.benchEligible()?"SELECTED":"BLOCKED", IndicatorBench::name(pattern));
+#else
         alertDemoMode = (alertDemoMode + 1) % 4;
         Serial.printf("[ALERT-DEMO] OLED-only mode: %u (0=LIVE,1=NORMAL,2=FRONT,3=SQUALL)\n", alertDemoMode);
+#endif
       } else if (duration < BUTTON_LONG_PRESS_MS) {
+#if THESIS_OLED_INDICATOR_TEST
+        if (oledPage == 4U) f13Indicators.cancelBench();
+#endif
         oledPage = (oledPage + 1) % kOLEDPageCount;
 #if THESIS_SD_OLED_UI == 1
         if (oledPage != 7) sdOLEDSubview = 0;

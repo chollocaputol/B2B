@@ -6,7 +6,7 @@ class Gesture {
  bool init_=false,raw_=false,stable_=false,armed_=false;
  uint32_t last_=0,changed_=0,down_=0,first_=0,lastStart_=0,release_=0;
  unsigned count_=0;
- static constexpr uint32_t kDebounce=40U,kMaxStartGap=500U,kWindow=2500U;
+ static constexpr uint32_t kDebounce=40U,kMaxStartGap=500U,kWindow=2500U,kSleepHold=3000U;
  public:
  void reset(){*this=Gesture{};}
  Action sample(uint32_t now,bool pressed){
@@ -23,7 +23,7 @@ class Gesture {
    return Action::None;
   }
   const uint32_t duration=now-down_;
-  if(duration>=2000U && duration<=5000U){const bool clean=count_==0;count_=0;return clean?Action::Sleep:Action::None;}
+  if(duration>=kSleepHold){const bool clean=count_==0;count_=0;return clean?Action::Sleep:Action::None;}
   if(duration<50U || duration>400U){count_=0;return Action::None;}
   if(count_ && (uint32_t(now-release_)<120U || uint32_t(now-first_)>kWindow)){count_=0;return Action::None;}
   if(!count_)first_=down_;

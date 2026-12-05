@@ -28,6 +28,7 @@ int cJSON_IsObject(const cJSON*); int cJSON_IsArray(const cJSON*); int cJSON_IsS
 char* cJSON_GetStringValue(const cJSON*); double cJSON_GetNumberValue(const cJSON*);
 }
 #endif
+#include "sd_recovery_policy.h"
 namespace StudySF {
 constexpr size_t MaxLine=768, MaxBatch=8, MaxBody=8192, MaxReply=2048;
 struct Record { char line[MaxLine]{}; };
@@ -55,6 +56,7 @@ inline bool confirmed(const Batch& b,uint32_t node,int http,const char* reply){i
 // Offsets are RAM only; loss of a confirmation or restart results in safe retries.
 // Only the sole worker may reclaim a fully confirmed file at clean EOF.
 class Journal {char dir_[160]{},boot_[37]{},current_[48]{},selected_[48]{},previous_[48]{};uint32_t node_=0;long offset_=0;bool active_=false,storageFault_=false,syncFault_=false,reclaim_=false;unsigned torn_=0;Batch pending_{};
+ long recoveryStart_=-1;bool recoveryEligible_=false;
  bool path(char (&p)[224],const char* name)const {int n=snprintf(p,sizeof(p),"%s/%s",dir_,name);return n>0&&size_t(n)<sizeof(p);}
  static bool mkdirChecked(const char* p){if(mkdir(p,0700)==0)return true;struct stat st{};return errno==EEXIST&&stat(p,&st)==0&&S_ISDIR(st.st_mode);}
  bool fail(){storageFault_=true;return false;}
@@ -79,7 +81,27 @@ class Journal {char dir_[160]{},boot_[37]{},current_[48]{},selected_[48]{},previ
  }
  public:
  bool begin(const char* root,uint32_t node,const char* boot,bool reclaimAcknowledged=false){if(node_||!root||node<1||node>9999||!uuid(boot))return false;char base[128];int n=snprintf(base,sizeof(base),"%s/study_sf",root);if(n<0||size_t(n)>=sizeof(base)||!mkdirChecked(base))return fail();n=snprintf(dir_,sizeof(dir_),"%s/v%04lu",base,(unsigned long)node);if(n<0||size_t(n)>=sizeof(dir_)||!mkdirChecked(dir_))return fail();strcpy(boot_,boot);snprintf(current_,sizeof(current_),"%s.jsonl",boot);char p[224];if(!path(p,current_))return fail();int fd=open(p,O_WRONLY|O_CREAT|O_EXCL,0600);if(fd<0)return fail();bool ok=fsync(fd)==0;if(close(fd)!=0)ok=false;if(!ok)return fail();node_=node;reclaim_=reclaimAcknowledged;return true;}
- bool append(const Record& r){if(!node_||storageFault_)return false;char id[48],p[224];if(!recordId(r.line,boot_,node_,id)||!path(p,current_))return fail();FILE* f=fopen(p,"r+b");if(!f)return fail();bool ok=fseek(f,0,SEEK_END)==0;long start=ok?ftell(f):-1;const size_t len=strlen(r.line);if(start<0)ok=false;if(ok&&start>0){ok=fseek(f,-1,SEEK_END)==0&&fgetc(f)=='\n'&&fseek(f,0,SEEK_END)==0;}if(ok)ok=fwrite(r.line,1,len,f)==len&&fputc('\n',f)!=EOF&&fflush(f)==0&&fsync(fileno(f))==0;char read[MaxLine]{};if(ok)ok=fseek(f,start,SEEK_SET)==0&&fread(read,1,len,f)==len&&memcmp(read,r.line,len)==0&&fgetc(f)=='\n';if(fclose(f)!=0)ok=false;return ok?true:fail();}
+ bool append(const Record& r){if(!node_||storageFault_)return false;recoveryEligible_=false;recoveryStart_=-1;char id[48],p[224];if(!recordId(r.line,boot_,node_,id)||!path(p,current_))return fail();recoveryEligible_=true;FILE* f=fopen(p,"r+b");if(!f)return fail();bool ok=fseek(f,0,SEEK_END)==0;long start=ok?ftell(f):-1;const size_t len=strlen(r.line);if(start<0)ok=false;if(ok&&start>0){ok=fseek(f,-1,SEEK_END)==0&&fgetc(f)=='\n'&&fseek(f,0,SEEK_END)==0;}if(ok){recoveryStart_=start;ok=fwrite(r.line,1,len,f)==len&&fputc('\n',f)!=EOF&&fflush(f)==0&&fsync(fileno(f))==0;}char read[MaxLine]{};if(ok)ok=fseek(f,start,SEEK_SET)==0&&fread(read,1,len,f)==len&&memcmp(read,r.line,len)==0&&fgetc(f)=='\n';if(fclose(f)!=0)ok=false;if(ok)recoveryEligible_=false;return ok?true:fail();}
+ // Same worker, same card, same file and record ID. Do not truncate a torn
+ // tail or clear a journal fault merely because mount succeeded.
+ bool recoverAppend(const Record& r){
+  if(!storageFault_||!recoveryEligible_)return false;
+  char id[48],p[224];if(!recordId(r.line,boot_,node_,id)||!path(p,current_))return false;
+  FILE* f=fopen(p,"r+b");if(!f)return false;
+  const long end=fseek(f,0,SEEK_END)==0?ftell(f):-1;
+  const unsigned len=unsigned(strlen(r.line));
+  const auto decision=StudyRecovery::tail(recoveryStart_,end,len);
+  bool ok=decision!=StudyRecovery::Tail::Reject;
+  if(decision==StudyRecovery::Tail::Verify){
+   char read[MaxLine]{};
+   ok=fseek(f,recoveryStart_,SEEK_SET)==0&&fread(read,1,len,f)==len&&memcmp(read,r.line,len)==0&&fgetc(f)=='\n'&&fsync(fileno(f))==0;
+  }
+  if(fclose(f)!=0)ok=false;
+  if(!ok)return false;
+  storageFault_=false;
+  if(decision==StudyRecovery::Tail::Retry)return append(r);
+  recoveryEligible_=false;return true;
+ }
  enum class Next{Ready,Idle,Advanced,Torn,Fault,Reclaimed};
  Next prepare(const char* batchId){if(!node_||storageFault_||syncFault_)return Next::Fault;if(pending_.count)return Next::Ready;if(!uuid(batchId)||!select()){syncFault_=true;return Next::Fault;}char p[224],session[37]{};memcpy(session,selected_,36);if(!path(p,selected_)){syncFault_=true;return Next::Fault;}FILE* f=fopen(p,"rb");if(!f){syncFault_=true;return Next::Fault;}bool ok=fseek(f,offset_,SEEK_SET)==0;bool eof=false,torn=false;pending_=Batch{};strcpy(pending_.id,batchId);size_t used=size_t(snprintf(pending_.body,sizeof(pending_.body),"{\"schema_version\":1,\"batch_id\":\"%s\",\"records\":[",batchId));while(ok&&pending_.count<MaxBatch){char line[MaxLine]{};size_t len=0;int c;while((c=fgetc(f))!=EOF&&c!='\n'){if(len>=sizeof(line)-1||c==0){ok=false;break;}line[len++]=char(c);}if(!ok)break;if(c==EOF){if(ferror(f))ok=false;else{eof=true;torn=len!=0;}break;}if(!DTNJsonlSnapshot::framedObject(line,len)||!recordId(line,session,node_,pending_.ids[pending_.count])){ok=false;break;}if(used+len+4>=sizeof(pending_.body)){ok=false;break;}if(pending_.count)pending_.body[used++]=',';memcpy(pending_.body+used,line,len);used+=len;pending_.end=ftell(f);if(pending_.end<0){ok=false;break;}++pending_.count;}if(fclose(f)!=0)ok=false;if(!ok){pending_=Batch{};syncFault_=true;return Next::Fault;}if(pending_.count){strcpy(pending_.body+used,"]}");return Next::Ready;}if(!eof){syncFault_=true;return Next::Fault;}if(torn&&active_){syncFault_=true;return Next::Fault;}
  // Do not reclaim torn tails, malformed files or any unconfirmed batch.
